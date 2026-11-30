@@ -205,11 +205,11 @@ public class MaterialPropertyHandler
 	// Match to UnityCsReference
     public void ExtraPropertyAfterTexture(Rect r, MaterialProperty property, bool adjustLabelWidth = true)
     {
-        #if UNITY_6000_0_OR_NEWER
-            // Newer Unity versions use propertyType and ShaderPropertyType
+        #if UNITY_6000_1_OR_NEWER
+            // Unity 6.1+ exposes Rendering.ShaderPropertyType via MaterialProperty.propertyType
             bool isFloatOrColor = (property.propertyType == ShaderPropertyType.Float || property.propertyType == ShaderPropertyType.Color);
         #else
-            // Older Unity versions use type and MaterialProperty.PropType
+            // Unity 6.0 and older use MaterialProperty.PropType via MaterialProperty.type
             bool isFloatOrColor = (property.type == MaterialProperty.PropType.Float || property.type == MaterialProperty.PropType.Color);
         #endif
 
