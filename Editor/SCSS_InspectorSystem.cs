@@ -18,6 +18,7 @@ public class MaterialPropertyHandler
     {
         // When the shader is changed, some properties won't be in props...
         this.editor = materialEditor;
+        props.Clear();
         foreach (MaterialProperty prop in matProps)
         {
             //props[prop.name] = editor.target.FindProperty(prop.name, matProps, false);

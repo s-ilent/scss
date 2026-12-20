@@ -26,7 +26,6 @@ namespace SilentCelShading.Unity
         public MaterialType lightType;
         public MaterialGeomType geomType;
         public bool isBaked;
-        public bool needsRefresh = true;
 
         protected GUIStyle scmStyle;
         protected GUIStyle sectionHeader;
@@ -91,25 +90,27 @@ namespace SilentCelShading.Unity
             if (material.shader.name.Contains(furName)) geomType = MaterialGeomType.Fur;
 
             // Shader baking moves the shader to Hidden, but that could mean other things too.
-            MaterialProperty bakedSettings = ph.Property("__Baked");
-            isBaked = (bakedSettings != null && bakedSettings.floatValue == 1);
+            isBaked = IsBaked(material);
         }
 
-        public static void ValidateMaterial(Material material)
+        internal static bool IsBaked(Material material)
         {
-            if (material == null) return;
+            return material != null && material.HasProperty("__Baked") && material.GetFloat("__Baked") == 1f;
+        }
 
-            if (material.HasProperty("_OutlineMode"))  SetupMaterialWithOutlineMode(material, (OutlineMode)material.GetFloat("_OutlineMode"));
-            if (material.HasProperty("_FurMode"))      SetupMaterialWithFurMode(material, (FurMode)material.GetFloat("_FurMode"));
+        public override void ValidateMaterial(Material material)
+        {
+            SynchronizeMaterial(material);
+        }
+
+        public static void SynchronizeMaterial(Material material)
+        {
+            if (material == null || material.shader == null) return;
+            if (material.HasProperty("__Baked") && material.GetFloat("__Baked") == 1) return;
+
             if (material.HasProperty("_SpecularType")) SetupMaterialWithSpecularType(material, (SpecularType)material.GetFloat("_SpecularType"));
 
-            if (material.HasProperty("_RenderingMode") && material.HasProperty("_CustomRenderingMode") && material.HasProperty("_RenderQueueOverride"))
-            {
-                SetupMaterialWithRenderingMode(material,
-                    (RenderingMode)material.GetFloat("_RenderingMode"),
-                    (CustomRenderingMode)material.GetFloat("_CustomRenderingMode"),
-                    (int)material.GetFloat("_RenderQueueOverride"));
-            }
+            SynchronizeRenderingKeywords(material);
 
             if (material.HasProperty("_AlbedoAlphaMode"))
             {
@@ -121,6 +122,10 @@ namespace SilentCelShading.Unity
             SetKeyword(material, "_BACKFACE", material.HasProperty("_UseBackfaceTexture") && material.GetFloat("_UseBackfaceTexture") == 1f);
             SetKeyword(material, "_DETAIL_MULX2", material.HasProperty("_UseDetailMaps") && material.GetFloat("_UseDetailMaps") == 1f);
             SetKeyword(material, "_AUDIOLINK", material.HasProperty("_UseEmissiveAudiolink") && material.GetFloat("_UseEmissiveAudiolink") == 1f);
+
+            SetKeyword(material, "_SUNDISK_NONE", material.HasProperty("_UseSubsurfaceScattering") && material.GetFloat("_UseSubsurfaceScattering") != 0f);
+            SetKeyword(material, "_CONTACTSHADOWS", material.HasProperty("_UseContactShadows") && material.GetFloat("_UseContactShadows") != 0f);
+            SetKeyword(material, "_HATCHING", material.HasProperty("_UseHatching") && material.GetFloat("_UseHatching") != 0f);
 
             bool hasEmission = (material.HasProperty("_EmissionMap") && material.GetTexture("_EmissionMap") != null) ||
                             (material.HasProperty("_DetailEmissionMap") && material.GetTexture("_DetailEmissionMap") != null);
@@ -134,9 +139,9 @@ namespace SilentCelShading.Unity
         protected override void MaterialChanged(Material material)
         {
             InitialiseStyles();
-            CheckShaderType(material);
-
+            bool wasBaked = IsBaked(material);
             UnbakedCheck(material);
+            if (IsBaked(material)) return;
 
             if (!Int32.TryParse(EditorUserSettings.GetConfigValue("scss_settings_complexity_mode"), out scssSettingsComplexityMode))
             {
@@ -147,38 +152,54 @@ namespace SilentCelShading.Unity
             UpgradeMatcaps(material);
             UpgradeDetailMaps(material);
 
-            ValidateMaterial(material);
-
-            base.MaterialChanged(material);
+            SynchronizeGeometryProperties(material);
+            if (!wasBaked) ValidateStencil(material);
+            SynchronizeMaterial(material);
         }
 
         public override void OnGUI(MaterialEditor materialEditor, MaterialProperty[] matProps)
         {
             target = materialEditor.target as Material;
+            if (materialEditor != editor) initialised = false;
             editor = materialEditor;
 
-            if (needsRefresh || ph == null || materialEditor != editor)
-            {
+            if (ph == null)
                 ph = new MaterialPropertyHandler(matProps, editor);
-                needsRefresh = true;
-            }
+            else
+                ph.Refresh(matProps, editor);
             InitialiseStyles();
 
-            // This only checks a single material target, but that's okay because you can't select
-            // more than one shader type at the same time.
-            CheckShaderType(this.target);
+            // Migration can change the shader and invalidate Unity's property wrappers.
+            if (!initialised)
+            {
+                bool shaderChanged = false;
+                foreach (Material mat in editor.targets)
+                {
+                    Shader previousShader = mat.shader;
+                    MaterialChanged(mat);
+                    shaderChanged |= mat.shader != previousShader;
+                }
+                initialised = true;
+                if (shaderChanged)
+                {
+                    editor.Repaint();
+                    return;
+                }
+            }
+
+            CheckShaderType(target);
+            foreach (Material mat in editor.targets)
+                isBaked |= IsBaked(mat);
 
             DrawInspectorHeader();
 
             if (isBaked) // Show a guide for when the shader is baked but the bake button is unavailable.
             {
                 EditorGUILayout.HelpBox(ph.Content("s_bakeDepreciateWarning").text, MessageType.Warning);
+                return;
             }
 
-            using (new EditorGUI.DisabledScope(isBaked == true))
-            {
-                base.OnGUI(materialEditor, matProps);
-            }
+            base.OnGUI(materialEditor, matProps);
             SettingsComplexityArea();
 
             RenderOptions((SettingsComplexityMode)scssSettingsComplexityMode);
@@ -581,13 +602,12 @@ namespace SilentCelShading.Unity
 
             ph.ShaderProperty(rimPower);
 
-            if (hasEmissionMapSet || hasDetailEmissionMapSet)
+            foreach (Material mat in editor.targets)
             {
-                target.EnableKeyword(keyword);
-            }
-            else
-            {
-                target.DisableKeyword(keyword);
+                if (IsBaked(mat)) continue;
+                bool hasMap = emissionMapProp != null && mat.GetTexture(emissionMapProp.name) != null;
+                bool hasDetail = detailEmissionMapProp != null && mat.GetTexture(detailEmissionMapProp.name) != null;
+                SetKeyword(mat, keyword, hasMap || hasDetail);
             }
         }
 
@@ -640,7 +660,6 @@ namespace SilentCelShading.Unity
         {
             if (ph.PropertyEnabled("_UseBackfaceTexture"))
             {
-                target.EnableKeyword("_BACKFACE"); // Possibly redundant, but not sure
                 ph.TexturePropertySingleLine("_MainTexBackface", "_ColorBackface");
             }
         }
@@ -696,7 +715,6 @@ namespace SilentCelShading.Unity
 
             if (ph.ShaderProperty("_UseEmissiveAudiolink") && ph.PropertyEnabled("_UseEmissiveAudiolink"))
             {
-                target.EnableKeyword("_AUDIOLINK");
                 WithGroupHorizontal(() =>
                 {
                     ph.TexturePropertySingleLine("_AudiolinkMaskMap");
@@ -731,10 +749,6 @@ namespace SilentCelShading.Unity
                 //ph.ShaderProperty("_AudiolinkLightSenseEnd");
                 EditorGUI.indentLevel--;
                 EditorGUI.indentLevel--;
-            }
-            else
-            {
-                target.DisableKeyword("_AUDIOLINK");
             }
             EditorGUILayout.Space();
 
@@ -848,6 +862,8 @@ namespace SilentCelShading.Unity
                             ph.ShaderProperty("_UseEnergyConservation");
                             break;
                         case SpecularType.Cel:
+                            ph.ShaderProperty("_SpecColor2nd");
+                            ph.ShaderProperty("_SpecColor3rd");
                             ph.ShaderProperty("_Smoothness");
                             ph.ShaderProperty("_CelSpecularSoftness");
                             ph.ShaderProperty("_CelSpecularSteps");
@@ -859,6 +875,8 @@ namespace SilentCelShading.Unity
                             ph.ShaderProperty("_UseEnergyConservation");
                             break;
                         case SpecularType.CelStrand:
+                            ph.ShaderProperty("_SpecColor2nd");
+                            ph.ShaderProperty("_SpecColor3rd");
                             ph.ShaderProperty("_Smoothness");
                             ph.ShaderProperty("_CelSpecularSoftness");
                             ph.ShaderProperty("_CelSpecularSteps");
@@ -870,6 +888,13 @@ namespace SilentCelShading.Unity
                             ph.ShaderProperty("_Anisotropy");
                             ph.ShaderProperty("_SpecularGlintSize");
                             ph.ShaderProperty("_SpecularGlintDensity");
+                            ph.ShaderProperty("_UseEnergyConservation");
+                            break;
+                        case SpecularType.Silk:
+                            ph.ShaderProperty("_SpecColor2nd");
+                            ph.ShaderProperty("_SpecColor3rd");
+                            ph.ShaderProperty("_Smoothness");
+                            ph.ShaderProperty("_Anisotropy");
                             ph.ShaderProperty("_UseEnergyConservation");
                             break;
                         case SpecularType.Disable:
@@ -971,7 +996,7 @@ namespace SilentCelShading.Unity
             {
                 if (ph.PropertyEnabled("_UseContactShadows"))
                 {
-                    ph.ShaderProperties("_ContactShadowDistance", "_ContactShadowSteps");
+                    ph.ShaderProperties("_ContactShadowDistance", "_ContactShadowSoftness", "_ContactShadowSteps");
                 }
             }
         }
@@ -1042,7 +1067,6 @@ namespace SilentCelShading.Unity
 
             if (isEnabled && PropertyEnabled(detailProp))
             {
-                target.EnableKeyword("_DETAIL_MULX2");
 
                 ph.TexturePropertySingleLine("_DetailAlbedoMask");
                 EditorGUILayout.Space();
@@ -1053,10 +1077,6 @@ namespace SilentCelShading.Unity
                 DrawDetailField("_DetailMap3", "_DetailMap3UV", "_DetailMap3Blend", "_DetailMap3Type", "_DetailMap3Strength");
                 EditorGUILayout.Space();
                 DrawDetailField("_DetailMap4", "_DetailMap4UV", "_DetailMap4Blend", "_DetailMap4Type", "_DetailMap4Strength");
-            }
-            else
-            {
-                target.DisableKeyword("_DETAIL_MULX2");
             }
         }
 
@@ -1251,13 +1271,6 @@ namespace SilentCelShading.Unity
             EditorGUILayout.Space();
             DrawSectionHeaderArea(ph.Content("s_advancedOptions"));
 
-            ph.EnumProperty("_RenderingMode", typeof(RenderingMode), (mat, val) =>
-                SetupMaterialWithRenderingMode(mat, (RenderingMode)val, (CustomRenderingMode)ph.Float("_CustomRenderingMode"), (int)ph.Float("_RenderQueueOverride")));
-            ph.EnumProperty("_CustomRenderingMode", typeof(CustomRenderingMode), (mat, val) =>
-                SetupMaterialWithRenderingMode(mat, (RenderingMode)ph.Float("_RenderingMode"), (CustomRenderingMode)val, (int)ph.Float("_RenderQueueOverride")));
-
-            EditorGUILayout.Space();
-
             ph.ShaderProperty("_VertexColorType");
             if ((VertexColorType)ph.Property("_VertexColorType").floatValue == VertexColorType.CustomData)
             {
@@ -1286,9 +1299,9 @@ namespace SilentCelShading.Unity
             EditorGUILayout.Space();
 
             ph.ShaderProperty("_DiffuseGeomShadowFactor");
+            ph.ShaderProperty("_DiffuseFuzziness");
             ph.ShaderProperty("_LightWrappingCompensationFactor");
 
-            ph.ShaderProperty("_LightSkew");
 
             MaterialProperty specProp = ph.Property("_SpecularType");
             if (specProp != null && specProp.floatValue >= 1.0f)
@@ -1299,12 +1312,17 @@ namespace SilentCelShading.Unity
                     ph.ShaderProperty("_GlossyReflections");
                 }))
                 {
-                    MaterialChanged(target);
+                    foreach (Material mat in editor.targets) MaterialChanged(mat);
                 }
             }
             ;
 
-            StencilOptions(editor, target);
+            if (WithChangeCheck(() => StencilOptions(editor, target)))
+                foreach (Material mat in editor.targets)
+                {
+                    ValidateStencil(mat);
+                    UpdateRenderQueue(mat);
+                }
         }
 
         protected void FooterOptions()
@@ -1323,7 +1341,7 @@ namespace SilentCelShading.Unity
                 editor.ShaderProperty(renderQueueOverride, BaseStyles.renderQueueOverride);
             }))
             {
-                MaterialChanged(target);
+                foreach (Material mat in editor.targets) UpdateRenderQueue(mat);
             }
 
             // Show the RenderQueueField but do not allow users to directly manipulate it. That is done via the renderQueueOverride.
@@ -1353,8 +1371,8 @@ namespace SilentCelShading.Unity
             (material.GetFloat("_UseMatcap") == 1.0) &&
             (material.GetFloat("_Matcap1Strength") == 1.0 && material.GetFloat("_Matcap2Strength") == 1.0 &&
                 material.GetFloat("_Matcap3Strength") == 1.0 && material.GetFloat("_Matcap4Strength") == 1.0) &&
-            (ph.Property("_Matcap1").textureValue == null && ph.Property("_Matcap2").textureValue == null &&
-                ph.Property("_Matcap3").textureValue == null && ph.Property("_Matcap4").textureValue == null) &&
+            (material.GetTexture("_Matcap1") == null && material.GetTexture("_Matcap2") == null &&
+                material.GetTexture("_Matcap3") == null && material.GetTexture("_Matcap4") == null) &&
          GetTextureProperty(material, "_AdditiveMatcap"); // Only exists in old materials.
             if (oldMatcaps)
             {
@@ -1369,22 +1387,22 @@ namespace SilentCelShading.Unity
                 // Mask layout is RGBA
                 if (additiveMatcap)
                 {
-                    ph.Property("_Matcap2").textureValue = additiveMatcap;
-                    ph.Property("_Matcap2Blend").floatValue = (float)MatcapBlendModes.Additive;
-                    ph.Property("_Matcap2Strength").floatValue = additiveStrength ?? 1;
+                    material.SetTexture("_Matcap2", additiveMatcap);
+                    material.SetFloat("_Matcap2Blend", (float)MatcapBlendModes.Additive);
+                    material.SetFloat("_Matcap2Strength", additiveStrength ?? 1);
                 }
                 if (multiplyMatcap)
                 {
-                    ph.Property("_Matcap4").textureValue = multiplyMatcap;
-                    ph.Property("_Matcap4Blend").floatValue = (float)MatcapBlendModes.Multiply;
-                    ph.Property("_Matcap4Strength").floatValue = multiplyStrength ?? 0;
+                    material.SetTexture("_Matcap4", multiplyMatcap);
+                    material.SetFloat("_Matcap4Blend", (float)MatcapBlendModes.Multiply);
+                    material.SetFloat("_Matcap4Strength", multiplyStrength ?? 0);
                     // Multiply at 1.0 is usually wrong. This also prevents oldMatcaps from being true.
                 }
                 if (medianMatcap)
                 {
-                    ph.Property("_Matcap3").textureValue = medianMatcap;
-                    ph.Property("_Matcap3Blend").floatValue = (float)MatcapBlendModes.Median;
-                    ph.Property("_Matcap3Strength").floatValue = medianStrength ?? 1;
+                    material.SetTexture("_Matcap3", medianMatcap);
+                    material.SetFloat("_Matcap3Blend", (float)MatcapBlendModes.Median);
+                    material.SetFloat("_Matcap3Strength", medianStrength ?? 1);
                 }
             }
         }
@@ -1443,9 +1461,7 @@ namespace SilentCelShading.Unity
 
         public override void AssignNewShaderToMaterial(Material material, Shader oldShader, Shader newShader)
         {
-            // Refresh the material property handler. However, because we don't have the material properties array,
-            // and writing the code to make one seems like too much work, just set a flag and have OnGUI do it.
-            needsRefresh = true;
+            initialised = false;
 
             // Use nullable types for Color and float, because Texture is nullable.
             // However, note that SetTexture happily accepts null and will treat that as a command to clear the texture.
@@ -1466,7 +1482,9 @@ namespace SilentCelShading.Unity
                 "_FresnelTintInv",
                 "_Matcap1Tint",
                 "_outline_color",
-                "_SpecColor"
+                "_SpecColor",
+                "_SpecColor2nd",
+                "_SpecColor3rd"
             };
 
             List<string> floatProps = new List<string>
@@ -1563,25 +1581,21 @@ namespace SilentCelShading.Unity
             SetIntProperty(material, "_StencilOp", stencilOperation);
             SetIntProperty(material, "_StencilFail", stencilFail);
 
-            if (outlineMode.HasValue) SetupMaterialWithOutlineMode(material, (OutlineMode)outlineMode);
+            if (outlineMode.HasValue && (oldShader == null ||
+                !oldShader.name.StartsWith("Silent's Cel Shading/")))
+                SetupMaterialWithOutlineMode(material, (OutlineMode)outlineMode);
+            SynchronizeGeometryProperties(material);
             if (specularType.HasValue) SetupMaterialWithSpecularType(material, (SpecularType)specularType);
 
-            // Setup the rendering mode based on the old shader.
-            if (oldShader == null || !oldShader.name.Contains(LegacyShadersPath))
-            {
-                SetupMaterialWithRenderingMode(material, (RenderingMode)material.GetFloat(BaseStyles.renderingModeName), CustomRenderingMode.Opaque, -1);
-            }
-            else
-            {
-                MaterialChanged(material);
-            }
+            ApplyRenderingPreset(material);
+            SynchronizeMaterial(material);
         }
 
         protected static void SetupMaterialWithAlbedo(Material material, MaterialProperty albedoMap, MaterialProperty albedoAlphaMode)
         {
-            switch ((AlbedoAlphaMode)albedoAlphaMode.floatValue)
+            switch ((AlbedoAlphaMode)material.GetFloat("_AlbedoAlphaMode"))
             {
-                case AlbedoAlphaMode.Transparency:
+                default:
                     {
                         material.DisableKeyword(CommonStyles.albedoMapAlphaSmoothnessName);
                     }
@@ -1595,81 +1609,60 @@ namespace SilentCelShading.Unity
             }
         }
 
-        protected static void SetupMaterialWithOutlineMode(Material material, OutlineMode outlineMode)
+        private static bool SetGeometryVariant(Material material, MaterialGeomType geometry)
         {
-            string[] oldShaderName = material.shader.name.Split('/');
-            const string outlineName = " (Outline)"; //
-            var currentlyOutline = oldShaderName[oldShaderName.Length - 1].Contains(outlineName);
-            switch ((OutlineMode)outlineMode)
-            {
-                case OutlineMode.None:
-                    if (currentlyOutline)
-                    {
-                        string[] newShaderName = oldShaderName;
-                        string newSubShader = oldShaderName[oldShaderName.Length - 1].Replace(outlineName, "");
-                        newShaderName[oldShaderName.Length - 1] = newSubShader;
-                        Shader finalShader = Shader.Find(String.Join("/", newShaderName));
-                        // If we can't find it, pass.
-                        if (finalShader != null)
-                        {
-                            material.shader = finalShader;
-                        }
-                    }
-                    break;
-                case OutlineMode.Tinted:
-                case OutlineMode.Colored:
-                    if (!currentlyOutline)
-                    {
-                        string[] newShaderName = oldShaderName;
-                        string newSubShader = oldShaderName[oldShaderName.Length - 1] + outlineName;
-                        newShaderName[oldShaderName.Length - 1] = newSubShader;
-                        Shader finalShader = Shader.Find(String.Join("/", newShaderName));
-                        // If we can't find it, pass.
-                        if (finalShader != null)
-                        {
-                            material.shader = finalShader;
-                        }
-                    }
-                    break;
-            }
+            string name = material.shader.name;
+            string baseName = name.Replace(" (Outline)", "").Replace(" (Fur)", "");
+            if (baseName != "Silent's Cel Shading/Crosstone" && baseName != "Silent's Cel Shading/Lightramp") return false;
+            string suffix = geometry == MaterialGeomType.Outline ? " (Outline)" :
+                            geometry == MaterialGeomType.Fur ? " (Fur)" : "";
+            if (name == baseName + suffix) return true;
+            Shader shader = Shader.Find(baseName + suffix);
+            if (shader == null) return false;
+            int renderQueue = material.renderQueue;
+            string renderType = material.GetTag("RenderType", false, "");
+            material.shader = shader;
+            material.renderQueue = renderQueue;
+            material.SetOverrideTag("RenderType", renderType);
+            return true;
         }
 
-        protected static void SetupMaterialWithFurMode(Material material, FurMode furMode)
+        private static MaterialGeomType GetGeometryVariant(Material material)
         {
-            string[] oldShaderName = material.shader.name.Split('/');
-            const string furName = " (Fur)";
-            var currentlyFur = oldShaderName[oldShaderName.Length - 1].Contains(furName);
-            switch ((FurMode)furMode)
-            {
-                case FurMode.None:
-                    if (currentlyFur)
-                    {
-                        string[] newShaderName = oldShaderName;
-                        string newSubShader = oldShaderName[oldShaderName.Length - 1].Replace(furName, "");
-                        newShaderName[oldShaderName.Length - 1] = newSubShader;
-                        Shader finalShader = Shader.Find(String.Join("/", newShaderName));
-                        // If we can't find it, pass.
-                        if (finalShader != null)
-                        {
-                            material.shader = finalShader;
-                        }
-                    }
-                    break;
-                case FurMode.On:
-                    if (!currentlyFur)
-                    {
-                        string[] newShaderName = oldShaderName;
-                        string newSubShader = oldShaderName[oldShaderName.Length - 1] + furName;
-                        newShaderName[oldShaderName.Length - 1] = newSubShader;
-                        Shader finalShader = Shader.Find(String.Join("/", newShaderName));
-                        // If we can't find it, pass.
-                        if (finalShader != null)
-                        {
-                            material.shader = finalShader;
-                        }
-                    }
-                    break;
-            }
+            string name = material.shader.name;
+            if (name.EndsWith(" (Outline)")) return MaterialGeomType.Outline;
+            if (name.EndsWith(" (Fur)")) return MaterialGeomType.Fur;
+            return MaterialGeomType.None;
+        }
+
+        internal static void SynchronizeGeometryProperties(Material material)
+        {
+            if (!material.HasProperty("_OutlineMode") || !material.HasProperty("_FurMode")) return;
+            var geom = GetGeometryVariant(material);
+            float outline = material.GetFloat("_OutlineMode");
+            material.SetFloat("_OutlineMode", geom == MaterialGeomType.Outline ? (outline == 0 ? (float)OutlineMode.Tinted : outline) : 0);
+            material.SetFloat("_FurMode", geom == MaterialGeomType.Fur ? 1 : 0);
+        }
+
+        internal static void SetupMaterialWithOutlineMode(Material material, OutlineMode outlineMode)
+        {
+            var geom = GetGeometryVariant(material);
+            if (outlineMode != OutlineMode.None) geom = MaterialGeomType.Outline;
+            else if (geom == MaterialGeomType.Outline) geom = MaterialGeomType.None;
+            if (!SetGeometryVariant(material, geom)) return;
+            material.SetFloat("_OutlineMode", (float)outlineMode);
+            SynchronizeGeometryProperties(material);
+            SynchronizeMaterial(material);
+        }
+
+        internal static void SetupMaterialWithFurMode(Material material, FurMode furMode)
+        {
+            var geom = GetGeometryVariant(material);
+            if (furMode == FurMode.On) geom = MaterialGeomType.Fur;
+            else if (geom == MaterialGeomType.Fur) geom = MaterialGeomType.None;
+            if (!SetGeometryVariant(material, geom)) return;
+            SynchronizeGeometryProperties(material);
+            SynchronizeMaterial(material);
         }
 
         protected static void SetupMaterialWithSpecularType(Material material, SpecularType specularType)
@@ -1679,42 +1672,9 @@ namespace SilentCelShading.Unity
             // Note: _SPECGLOSSMAP is used to switch to a version that doesn't sample
             // reflection probes.
             //
-            material.DisableKeyword("_METALLICGLOSSMAP");
-            material.DisableKeyword("_SPECGLOSSMAP");
-            material.DisableKeyword("_SPEC_GLINTY");
-
-            switch ((SpecularType)material.GetFloat("_SpecularType"))
-            {
-                case SpecularType.Standard:
-                    material.SetFloat("_SpecularType", 1);
-                    material.EnableKeyword("_METALLICGLOSSMAP");
-                    break;
-                case SpecularType.Cloth:
-                    material.SetFloat("_SpecularType", 2);
-                    material.EnableKeyword("_METALLICGLOSSMAP");
-                    break;
-                case SpecularType.Anisotropic:
-                    material.SetFloat("_SpecularType", 3);
-                    material.EnableKeyword("_METALLICGLOSSMAP");
-                    break;
-                case SpecularType.Cel:
-                    material.SetFloat("_SpecularType", 4);
-                    material.EnableKeyword("_SPECGLOSSMAP");
-                    break;
-                case SpecularType.CelStrand:
-                    material.SetFloat("_SpecularType", 5);
-                    material.EnableKeyword("_SPECGLOSSMAP");
-                    break;
-                case SpecularType.Glinty:
-                    material.SetFloat("_SpecularType", 6);
-                    material.EnableKeyword("_SPEC_GLINTY");
-                    break;
-                case SpecularType.Disable:
-                    material.SetFloat("_SpecularType", 0);
-                    break;
-                default:
-                    break;
-            }
+            SetKeyword(material, "_METALLICGLOSSMAP", specularType == SpecularType.Standard || specularType == SpecularType.Cloth || specularType == SpecularType.Anisotropic || specularType == SpecularType.Silk);
+            SetKeyword(material, "_SPECGLOSSMAP", specularType == SpecularType.Cel || specularType == SpecularType.CelStrand);
+            SetKeyword(material, "_SPEC_GLINTY", specularType == SpecularType.Glinty);
         }
 
         protected static void UnbakedCheck(Material material)

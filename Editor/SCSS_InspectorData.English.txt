@@ -131,6 +131,9 @@ _Columns.tooltip = Sets the number of frames present in a horizontal row.
 _ContactShadowDistance = Shadow Spread
 _ContactShadowDistance.tooltip = The maximum size contact shadows are allowed to reach. The lower this is, the cleaner and more defined contact shadows will be. Higher values will have a performance impact.
 
+_ContactShadowSoftness = Shadow Softness
+_ContactShadowSoftness.tooltip = Sets the softness of contact shadow edges. At 0, shadows are sharp. Higher values soften the edges more, especially farther from the object casting the shadow.
+
 _ContactShadowSteps = Shadow Steps
 _ContactShadowSteps.tooltip = Sets the quality of contact shadows. At higher number of steps, more calculations will be performed, leading to more accurate shadows. However, this comes with a performance cost.
 
@@ -140,8 +143,6 @@ _Crosstone2ndSeparation.tooltip = Specifies the method used to blend 2nd tone wi
 _CrosstoneToneSeparation = 1st Tone Blending Mode
 _CrosstoneToneSeparation.tooltip = Specifies the method used to blend tone with the albedo texture. Combined will merge one over the other, while Seperate will not.
 
-_CustomFresnelColor = Emissive Rim
-_CustomFresnelColor.tooltip = RGB sets the colour of the additive rim light. Alpha controls the power/width of the effect.
 
 _Cutoff = Alpha Cutoff
 _Cutoff.tooltip = Threshold for transparency cutoff. Values below the cutoff will be fully transparent.
@@ -220,6 +221,9 @@ _DetailMap4UV.tooltip = Selects which UV channel to use for the fourth detail ma
 
 _DiffuseGeomShadowFactor = Diffuse Geometric Shadowing Factor
 _DiffuseGeomShadowFactor.tooltip = Controls the power of the geometric shadowing function, which alters the falloff of diffuse light at glancing angles. It's more realistic, but that can be undesirable for cel shading.
+
+_DiffuseFuzziness = Diffuse Fuzziness
+_DiffuseFuzziness.tooltip = When above zero, adds asperity scattering to diffuse to simulate fluffy, fuzzy materials. Note that this changes how the cel lighting is applied.
 
 _EmissionDetailParams = Emission Detail Parameters
 _EmissionDetailParams.tooltip = XY: Scrolling speed, ZW: Phase
@@ -350,8 +354,6 @@ _LightMultiplyAnimated.tooltip = Modifies the output values. The lower this valu
 _LightRampType = Lighting Ramp Type
 _LightRampType.tooltip = For if you use lightramps that run from bottom to top instead of left to right, or none at all.
 
-_LightSkew = Light Skew
-_LightSkew.tooltip = Skews the direction of the received lighting. The default is (1, 0.1, 1, 0), which corresponds to normal strength on the X and Z axis, while reducing the effect of the Y axis. This essentially stops you from getting those harsh lights from above or below that look so weird on cel shaded models. But that's just a default...
 
 _LightWrappingCompensationFactor = Light Reduction
 _LightWrappingCompensationFactor.tooltip = Compensation factor for the light wrapping inherent in cel shading. For cel shaded models, this should be around 0.75. Realistic lighting should set this to 1 to disable it.

@@ -135,8 +135,18 @@ void vertShadowCaster (VertexInputShadowCaster v
     // Standard would apply texcoords here, but we need to apply them in fragment
     // due to pixel sampling mode options which affect the alpha shape.
 
-    // Simple inventory.
-    float inventoryMask = getInventoryMask(v.texcoord.xy);
+    opos = ApplyNearVertexSquishing(opos);
+
+    #if defined(SCSS_USE_SHADOW_UVS)
+        float4 uvPack0 = float4(v.texcoord.xy, v.texcoord1.xy);
+        float4 uvPack1 = float4(v.texcoord2.xy, v.texcoord3.xy);
+        SCSS_TexCoords tc = initialiseTexCoords(uvPack0, uvPack1);
+        // Simple inventory.
+        float inventoryMask = getInventoryMask(tc);
+    #else
+        float inventoryMask = getInventoryMask(v.texcoord.xy);
+    #endif
+
 
     // Apply the inventory mask.
     // Set the output variables based on the mask to completely remove it.
@@ -149,12 +159,8 @@ void vertShadowCaster (VertexInputShadowCaster v
         //o.vertex =    inventoryMask ? o.vertex : 1e+9;
     }
 
-    opos = ApplyNearVertexSquishing(opos);
-
     #if defined(SCSS_USE_SHADOW_UVS)
 	    SCSS_AnimData anim = initialiseAnimParam();
-        float4 uvPack0 = float4(v.texcoord.xy, v.texcoord1.xy);
-        float4 uvPack1 = float4(v.texcoord2.xy, v.texcoord3.xy);
         uvPack0.xy = AnimateTexcoords(uvPack0.xy, anim);
         o.uvPack0 = uvPack0;
         o.uvPack1 = uvPack1;

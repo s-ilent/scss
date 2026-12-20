@@ -8,6 +8,16 @@
 #include "UnityGlobalIllumination.cginc"
 #include "SCSS_CompatLightingData.hlsl"
 
+// Camera depth is a texture array in single-pass instanced stereo.
+UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+float4 _CameraDepthTexture_TexelSize;
+
+// UV is already in texture space (including any packed stereo offset).
+float sampleRawCameraDepth(float2 uv)
+{
+    return SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv, 0.0, 0.0));
+}
+
 // --------------------------------------------------------------------------
 // Macros
 // --------------------------------------------------------------------------
@@ -78,9 +88,44 @@
 // Helpers (Available to shaders, but NOT used by the API below)
 // --------------------------------------------------------------------------
 
+float4x4 GetWorldToViewMatrix()
+{
+    return UNITY_MATRIX_V;
+}
+
+float4x4 GetViewToWorldMatrix()
+{
+    return UNITY_MATRIX_I_V;
+}
+
+// Transform to homogenous clip space
+float4x4 GetWorldToHClipMatrix()
+{
+    return UNITY_MATRIX_VP;
+}
+
+// Transform to homogenous clip space
+float4x4 GetViewToHClipMatrix()
+{
+    return UNITY_MATRIX_P;
+}
+
 float4x4 GetObjectToWorldMatrix()
 {
     return unity_ObjectToWorld;
+}
+
+float4x4 GetWorldToObjectMatrix()
+{
+    return unity_WorldToObject;
+}
+
+half3 GetWorldSpaceNormalizeViewDir(float3 positionWS)
+{
+    if (unity_OrthoParams.w == 0.0)
+        return normalize(_WorldSpaceCameraPos.xyz - positionWS);
+
+    return UNITY_MATRIX_V[2].xyz;
 }
 
 // bgolus's method for "fixing" screen space directional shadows and anti-aliasing
@@ -97,7 +142,7 @@ void correctedScreenShadowsForMSAA(float4 _ShadowCoord, inout float shadow)
     shadow = tex2D(_ShadowMapTexture, screenUV).r;
 
     float fragDepth = _ShadowCoord.z / _ShadowCoord.w;
-    float depth_raw = tex2D(_CameraDepthTexture, screenUV).r;
+    float depth_raw = sampleRawCameraDepth(screenUV);
 
     float depthDiff = abs(fragDepth - depth_raw);
     float diffTest = 1.0 / 100000.0;
@@ -115,10 +160,10 @@ void correctedScreenShadowsForMSAA(float4 _ShadowCoord, inout float shadow)
             float2(0.0, 0.0)
         };
 
-        offsetDepths.x = tex2D(_CameraDepthTexture, screenUV + uvOffsets[0]).r;
-        offsetDepths.y = tex2D(_CameraDepthTexture, screenUV + uvOffsets[1]).r;
-        offsetDepths.z = tex2D(_CameraDepthTexture, screenUV + uvOffsets[2]).r;
-        offsetDepths.w = tex2D(_CameraDepthTexture, screenUV + uvOffsets[3]).r;
+        offsetDepths.x = sampleRawCameraDepth(screenUV + uvOffsets[0]);
+        offsetDepths.y = sampleRawCameraDepth(screenUV + uvOffsets[1]);
+        offsetDepths.z = sampleRawCameraDepth(screenUV + uvOffsets[2]);
+        offsetDepths.w = sampleRawCameraDepth(screenUV + uvOffsets[3]);
 
         float4 offsetDiffs = abs(fragDepth - offsetDepths);
 
@@ -232,8 +277,12 @@ CompatLight CGetMainLight(float3 positionWS, float2 screenUV, float4 shadowCoord
 {
     CompatLight l;
     bool isDirectional = _WorldSpaceLightPos0.w < 0.5;
-
-    #if defined(UNITY_PASS_FORWARDADD) && (defined(POINT) || defined(POINT_COOKIE) || defined(SPOT))
+    
+    #if defined(UNITY_PASS_FORWARDADD) && \
+        (defined(POINT) || \
+         defined(POINT_COOKIE) || \
+         defined(SPOT) || \
+         defined(DIRECTIONAL_COOKIE))
     // unity_WorldToLight is defined in AutoLight.cginc.
     #else
     half4x4 unity_WorldToLight = (half4x4)0;

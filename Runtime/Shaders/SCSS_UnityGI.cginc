@@ -2,8 +2,19 @@
 // UNITY_SHADER_NO_UPGRADE
 #define SCSS_UNITYGI_INCLUDED
 
+
 #ifndef FLT_EPS
-#define FLT_EPS 1e-5
+// Epsilon value for floating point numbers that we can't allow to reach 0
+#define MEDIUMP_FLT_MAX    65504.0
+#define MEDIUMP_FLT_MIN    0.00006103515625
+
+#ifdef TARGET_MOBILE
+#define FLT_EPS            MEDIUMP_FLT_MIN
+#define saturateMediump(x) min(x, MEDIUMP_FLT_MAX)
+#else
+#define FLT_EPS            1e-5
+#define saturateMediump(x) x
+#endif
 #endif
 
 //------------------------------------------------------------------------------

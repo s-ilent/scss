@@ -13,8 +13,13 @@ void prepareMaterial (inout SCSS_ShadingParam shading, const SCSS_Input material
 
     half3 direction = material.anisotropyDirection;
     shading.anisotropy = material.anisotropy;
-    shading.anisotropicT = normalize(mul(shading.tangentToWorld, direction));
-    shading.anisotropicB = normalize(cross(shading.geometricNormal, shading.anisotropicT));
+    half3 T = mul(shading.tangentToWorld, direction);
+	half3 N = shading.normal;
+
+	T = normalize(T - N * dot(N, T));
+
+	shading.anisotropicT = T;
+	shading.anisotropicB = normalize(cross(N, T));
 }
 
 half3 Thickness(float2 uv)
@@ -58,7 +63,7 @@ half3 applyMaskedHSVToAlbedo(half3 albedo, half mask, half shiftHue, half shiftS
 {
 	// HSV tinting, masked by tint mask
 	half3 warpedAlbedo = TransformHSV(albedo, shiftHue, shiftSat, shiftVal);
-	return lerp(albedo, saturate(warpedAlbedo), mask);
+	return lerp(albedo, max(warpedAlbedo, 0.0), mask);
 }
 
 void applySpecularGloss(inout SCSS_Input material, float2 uv, half oneMinusOutline)
@@ -96,7 +101,7 @@ void applySpecularGloss(inout SCSS_Input material, float2 uv, half oneMinusOutli
 	if (_UseMetallic == 1)
 	{
 		// From DiffuseAndSpecularFromMetallic
-		material.oneMinusReflectivity = OneMinusReflectivityFromMetallic_local(material.specColor);
+		material.oneMinusReflectivity = OneMinusReflectivityFromSpecular_local(material.specColor);
 		material.specColor = lerp (unity_ColorSpaceDielectricSpec.rgb, material.albedo, material.specColor);
 	}
 
@@ -312,9 +317,10 @@ void applyFur(inout SCSS_Input material, SCSS_TexCoords tc, half furDepth)
 	}
 
 	half furAO = depthBlend(furDepth, furNoise);
-	material.albedo *= gtaoMultiBounce(lerp(1.0, furAO, _FurAO), material.albedo);
-	if (_CrosstoneToneSeparation) material.tone[0].col *= gtaoMultiBounce(furAO, material.tone[0].col);
-	if (_Crosstone2ndSeparation) material.tone[1].col *= gtaoMultiBounce(furAO, material.tone[1].col);
+	half visibility = lerp(1.0, furAO, _FurAO);
+	material.albedo *= gtaoMultiBounce(visibility, material.albedo);
+	if (_CrosstoneToneSeparation) material.tone[0].col *= gtaoMultiBounce(visibility, material.tone[0].col);
+	if (_Crosstone2ndSeparation) material.tone[1].col *= gtaoMultiBounce(visibility, material.tone[1].col);
 
 	#endif
 }
@@ -368,7 +374,7 @@ void applyEmission(inout SCSS_Input material, SCSS_TexCoords tc, half outlineDar
     detailTexcoord = _PixelSampleMode ? sharpSample(_DetailEmissionMap_TexelSize * _DetailEmissionMap_ST.xyxy, detailTexcoord) : detailTexcoord;
 
     emission = UNITY_SAMPLE_TEX2D_SAMPLER(_EmissionMap, _MainTex, texcoord).rgb;
-    emission = _EmissionMode ? emission * material.albedo : emission;
+    emission = _EmissionMode ? emission * material.baseColor : emission;
 
     if (any(_DetailEmissionMap_TexelSize.zw > 4.0))
     {
@@ -402,7 +408,7 @@ void applyEmission2nd(inout SCSS_Input material, SCSS_TexCoords tc, half outline
     detailTexcoord = _PixelSampleMode ? sharpSample(_DetailEmissionMap2nd_TexelSize * _DetailEmissionMap2nd_ST.xyxy, detailTexcoord) : detailTexcoord;
 
     emission = UNITY_SAMPLE_TEX2D_SAMPLER(_EmissionMap2nd, _MainTex, texcoord).rgb;
-    emission = _EmissionMode2nd ? emission * material.albedo : emission;
+    emission = _EmissionMode2nd ? emission * material.baseColor : emission;
 
     if (any(_DetailEmissionMap2nd_TexelSize.zw > 4.0))
     {
@@ -576,8 +582,9 @@ inline SCSS_Input MaterialSetup(SCSS_TexCoords tc,
 		#endif
 		case 1:
 		{
+			float2 mirroredUV = float2(1.0 - mainUVs.x, mainUVs.y);
     		half sdfL = UNITY_SAMPLE_TEX2D_SAMPLER(SDF_SOURCE, _MainTex, mainUVs).r;
-    		half sdfR = UNITY_SAMPLE_TEX2D_SAMPLER(SDF_SOURCE, _MainTex, mainUVs * half2(-1, 1)).r;
+    		half sdfR = UNITY_SAMPLE_TEX2D_SAMPLER(SDF_SOURCE, _MainTex, mirroredUV).r;
     		material.sdf = half2(sdfL, sdfR);
     		material.occlusion = 1.0;
     		material.sdfSmoothness = _SDFSmoothness;
@@ -624,6 +631,9 @@ inline SCSS_Input MaterialSetup(SCSS_TexCoords tc,
 	material.rim.invAlpha *= rimMask;
 	material.rim.tint *= outlineDarken;
 
+	// Todo: Maybe there's a better way to do this.
+	material.baseColor = material.albedo;
+
 	applySpecularGloss(material, mainUVs, outlineDarken);
 
 	applyMaskedDetail(material, tc);
@@ -638,7 +648,7 @@ inline SCSS_Input MaterialSetup(SCSS_TexCoords tc,
 #if !defined(UNITY_PASS_SHADOWCASTER) && !defined(SCSS_SHADOWS_INCLUDED)
 inline void MaterialSetupPostParams(inout SCSS_Input material, SCSS_ShadingParam p, SCSS_TexCoords tc)
 {
-    material.occlusion = SpecularAO_Lagarde(p.NoV, material.occlusion, 1.0 - material.smoothness);
+    material.specOcclusion = SpecularAO_Lagarde(p.NoV, material.specOcclusion, 1.0 - material.smoothness);
 	// Local light parameters. These are a bit redundant, but maybe there's a way to clean them out.
 
 	// Darken some effects on outlines.
@@ -666,7 +676,7 @@ inline void MaterialSetupPostParams(inout SCSS_Input material, SCSS_ShadingParam
 		material.specColor *= specIrid;
 		// This looks ugly, but it's useful
 		material.albedo *= lerp(specIrid.a, 1.0, material.oneMinusReflectivity);
-		material.oneMinusReflectivity = OneMinusReflectivityFromMetallic_local(material.specColor);
+		material.oneMinusReflectivity = OneMinusReflectivityFromSpecular_local(material.specColor);
 	};
 	#endif // _SPECULAR
 

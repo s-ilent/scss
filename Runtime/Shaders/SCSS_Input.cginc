@@ -185,7 +185,6 @@ half _ShiftHue;
 half _ShiftSaturation;
 half _ShiftValue;
 
-half4 _LightSkew;
 half _PixelSampleMode;
 half _VertexColorType;
 half _VertexColorRType;
@@ -194,6 +193,7 @@ half _VertexColorBType;
 half _VertexColorAType;
 
 half _DiffuseGeomShadowFactor;
+half _DiffuseFuzziness;
 half _LightWrappingCompensationFactor;
 half _IndirectShadingType;
 
@@ -263,6 +263,8 @@ half _UseEnergyConservation;
 half _Anisotropy;
 half _CelSpecularSoftness;
 half _CelSpecularSteps;
+half4 _SpecColor2nd;
+half4 _SpecColor3rd;
 half _SpecularGlintSize;
 half _SpecularGlintDensity;
 half _SpecularHighlights;
@@ -313,7 +315,6 @@ half _FresnelLightMask;
 half4 _FresnelTintInv;
 half _FresnelWidthInv;
 half _FresnelStrengthInv;
-half4 _CustomFresnelColor;
 
 // --- Matcaps ---
 half4 _MatcapMask_ST;
@@ -446,6 +447,7 @@ half _ShadowCrushAnimated;
 #if defined(_CONTACTSHADOWS) || defined(SCSS_ENABLE_ALL_PROPS)
 half _ContactShadowDistance;
 uint _ContactShadowSteps;
+float _ContactShadowSoftness;
 #endif
 
 // --- Detail maps ---
@@ -662,9 +664,6 @@ struct SCSS_ShadingParam
 
     half2 normalizedViewportCoord;
     half4 uv;
-    #if (defined(LIGHTMAP_ON) || defined(DYNAMICLIGHTMAP_ON))
-        half4 lightmapUV;
-    #endif
     half attenuation;
     float4 shadowCoord;
     half isOutline;
@@ -680,13 +679,13 @@ void computeShadingParams (inout SCSS_ShadingParam shading, VertexOutput i, bool
     tangentToWorld = frontFacing ? tangentToWorld : -tangentToWorld;
 
     shading.tangentToWorld = transpose(tangentToWorld);
-    shading.geometricNormal = normalize(i.tangentToWorldAndPackedData[2].xyz);
+    shading.geometricNormal = normalize(tangentToWorld[2]);
 
     shading.normalizedViewportCoord = GetNormalizedScreenSpaceUV(i.pos);
 
     shading.normal = shading.geometricNormal;
     shading.position = i.worldPos;
-    shading.view = normalize(_WorldSpaceCameraPos.xyz - i.worldPos.xyz);
+    shading.view = GetWorldSpaceNormalizeViewDir(i.worldPos.xyz);
 
     // Initialize to geometric NoV.
     shading.NoV = clampNoV(dot(shading.normal, shading.view));
@@ -705,9 +704,6 @@ void computeShadingParams (inout SCSS_ShadingParam shading, VertexOutput i, bool
 
     shading.uv = i.uvPack0;
 
-    #if (defined(LIGHTMAP_ON) || defined(DYNAMICLIGHTMAP_ON))
-        half2 lightmapUV = i.uvPack0.zw * unity_LightmapST.xy + unity_LightmapST.zw;
-    #endif
 
     shading.attenuation = 1.0;
     #if defined(USING_SHADOWS_UNITY) && !defined(UNITY_PASS_SHADOWCASTER)
@@ -730,13 +726,7 @@ void computeShadingParams (inout SCSS_ShadingParam shading, VertexOutput i, bool
         correctedScreenShadowsForMSAA(shading.shadowCoord, shading.attenuation);
     #endif
 
-    #if (defined(LIGHTMAP_ON) || defined(DYNAMICLIGHTMAP_ON))
-        GetBakedAttenuation(shading.attenuation, lightmapUV, shading.position);
-    #endif
 
-    #if (defined(LIGHTMAP_ON) || defined(DYNAMICLIGHTMAP_ON))
-        shading.lightmapUV = lightmapUV;
-    #endif
 }
 
 struct SCSS_RimLightInput
@@ -783,6 +773,7 @@ struct SCSS_Input
 
     half4 emission; // rgb: colour, alpha: darkening
     half3 postEffect; // effects applied after shading, affected by lighting
+    half3 baseColor; // Surface colour before energy conservation
 
     half4 outlineCol;
 
@@ -859,6 +850,14 @@ float2 TexCoords(SCSS_TexCoords tc)
     return texcoord;
 }
 
+half getInventoryMask(SCSS_TexCoords tc)
+{
+    if (!_UseInventory)
+        return 1.0;
+
+    return getInventoryMask(tc.uv[_InventoryUVSec]);
+}
+
 half4 AlbedoHQ(float2 coord)
 {
     coord = coord * _MainTex_TexelSize.zw - 0.5;
@@ -919,6 +918,12 @@ void applyDetail(inout SCSS_Input c, sampler2D src, half2 detailUV, const int de
     // Skip if intensity is zero.
     if (blendStrength < 1.0/255.0) return;
 
+    // Optimization for shadowcaster, just in case the branch is evaluated there. 
+    #if defined(UNITY_PASS_SHADOWCASTER)
+    if (destMode != 3)
+        return;
+    #endif
+
     half4 detailMap = tex2D(src, detailUV);
     switch(destMode)
     {
@@ -935,7 +940,7 @@ void applyDetail(inout SCSS_Input c, sampler2D src, half2 detailUV, const int de
         case 2: // Specular
             c.specColor = applyDetailBlendMode(blendMode, c.specColor, detailMap.rgb, blendStrength);
             c.smoothness = applyDetailBlendMode(blendMode, c.smoothness, detailMap.a, blendStrength);
-            c.oneMinusReflectivity = OneMinusReflectivityFromMetallic_local(c.specColor);
+            c.oneMinusReflectivity = OneMinusReflectivityFromSpecular_local(c.specColor);
             break;
         case 3: // Alpha
             detailMap.a *= blendStrength;
@@ -954,13 +959,13 @@ float2 applyScaleOffset(float2 uv, half4 scaleOffset)
 half getAlphaFresnel(half NdotV, half width, half sharpness, half strength, bool invert, half mask)
 {
     half rimRaw = smoothstep(min(sharpness, width), width, NdotV);
-    half rim = saturate(1.0 - rimRaw);
+    half rim = 1.0 - rimRaw;
+
+    if (invert)
+        rim = 1.0 - rim;
 
     rim = lerp(1.0, rim, strength);
-    if (invert)
-    {
-        rim = 1.0 - rim;
-    }
+
     return lerp(1.0, rim, mask);
 }
 

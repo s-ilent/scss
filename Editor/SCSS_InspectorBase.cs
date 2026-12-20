@@ -87,7 +87,11 @@ namespace SilentCelShading.Unity
             Material material = (Material)materialEditor.target;
 
             FindProperties(props);
-            Initialise(material);
+            if (!initialised)
+            {
+                foreach (Material mat in materialEditor.targets) MaterialChanged(mat);
+                initialised = true;
+            }
 
             RenderingModeOptions(materialEditor);
         }
@@ -127,15 +131,15 @@ namespace SilentCelShading.Unity
         protected virtual void MaterialChanged(Material material)
         {
             SetupMaterialWithRenderingMode(material, 
-                (RenderingMode)renderingMode.floatValue, 
-                (CustomRenderingMode)customRenderingMode.floatValue, 
-                (int)renderQueueOverride.floatValue);
+                (RenderingMode)material.GetFloat(BaseStyles.renderingModeName),
+                (CustomRenderingMode)material.GetFloat(BaseStyles.customRenderingModeName),
+                (int)material.GetFloat(BaseStyles.renderQueueOverrideName));
         }
 
 
         protected void RenderingModeOptions(MaterialEditor materialEditor)
         {
-            EditorGUI.BeginChangeCheck();
+            bool presetChanged = false;
 
             EditorGUI.showMixedValue = renderingMode.hasMixedValue;
             RenderingMode mode = (RenderingMode)renderingMode.floatValue;
@@ -146,6 +150,7 @@ namespace SilentCelShading.Unity
             {
                 materialEditor.RegisterPropertyChangeUndo(renderingMode.displayName);
                 renderingMode.floatValue = (float)mode;
+                presetChanged = true;
             }
 
             EditorGUI.showMixedValue = false;
@@ -153,48 +158,54 @@ namespace SilentCelShading.Unity
             if ((RenderingMode)renderingMode.floatValue == RenderingMode.Custom)
             {
                 EditorGUI.indentLevel += 2;
-                customRenderingMode.floatValue = EditorGUILayout.Popup(customRenderingMode.displayName, (int)customRenderingMode.floatValue, BaseStyles.customRenderingModeNames);
+                EditorGUI.showMixedValue = customRenderingMode.hasMixedValue;
+                EditorGUI.BeginChangeCheck();
+                int custom = EditorGUILayout.Popup(customRenderingMode.displayName, (int)customRenderingMode.floatValue, BaseStyles.customRenderingModeNames);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    materialEditor.RegisterPropertyChangeUndo(customRenderingMode.displayName);
+                    customRenderingMode.floatValue = custom;
+                    presetChanged = true;
+                }
+                EditorGUI.showMixedValue = false;
+                if (presetChanged)
+                {
+                    foreach (Material mat in renderingMode.targets) ApplyRenderingPreset(mat);
+                    presetChanged = false;
+                }
                 materialEditor.ShaderProperty(sourceBlend, BaseStyles.sourceBlend);
                 materialEditor.ShaderProperty(destinationBlend, BaseStyles.destinationBlend);
                 materialEditor.ShaderProperty(blendOperation, BaseStyles.blendOperation);
                 materialEditor.ShaderProperty(depthTest, BaseStyles.depthTest);
-                depthWrite.floatValue = EditorGUILayout.Popup(depthWrite.displayName, (int)depthWrite.floatValue, BaseStyles.depthWriteNames);
+                EditorGUI.showMixedValue = depthWrite.hasMixedValue;
+                EditorGUI.BeginChangeCheck();
+                int write = EditorGUILayout.Popup(depthWrite.displayName, (int)depthWrite.floatValue, BaseStyles.depthWriteNames);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    materialEditor.RegisterPropertyChangeUndo(depthWrite.displayName);
+                    depthWrite.floatValue = write;
+                }
+                EditorGUI.showMixedValue = false;
                 materialEditor.ShaderProperty(colorWriteMask, BaseStyles.colorWriteMask);
                 EditorGUI.indentLevel -= 2;
             }
 
             materialEditor.ShaderProperty(cullMode, BaseStyles.cullMode);
 
-            if (EditorGUI.EndChangeCheck())
-            {
-                Object[] targets = renderingMode.targets;
-
-                foreach (Object target in targets)
-                {
-                    MaterialChanged((Material)target);
-                }
-            }
+            if (presetChanged)
+                foreach (Material mat in renderingMode.targets) ApplyRenderingPreset(mat);
         }
 
         protected void StencilOptions(MaterialEditor materialEditor, Material material)
         {
         materialEditor.ShaderProperty(stencilReference, BaseStyles.stencilReference);
 
-            if (stencilReference.floatValue > 0)
+            if (stencilReference.floatValue > 0 || stencilReference.hasMixedValue)
             {
                 materialEditor.ShaderProperty(stencilComparison, BaseStyles.stencilComparison, 2);
                 materialEditor.ShaderProperty(stencilOperation, BaseStyles.stencilOperation, 2);
                 materialEditor.ShaderProperty(stencilFail, BaseStyles.stencilFail, 2);
                 materialEditor.ShaderProperty(stencilZFail, BaseStyles.stencilZFail, 2);
-            }
-            else
-            {
-                // When stencil is disable, revert to the default stencil operations. Note, when tested on D3D11 hardware the stencil state 
-                // is still set even when the CompareFunction.Disabled is selected, but this does not seem to affect performance.
-                material.SetInt(BaseStyles.stencilComparisonName, (int)CompareFunction.Disabled);
-                material.SetInt(BaseStyles.stencilOperationName, (int)StencilOp.Keep);
-                material.SetInt(BaseStyles.stencilFailName, (int)StencilOp.Keep);
-                material.SetInt(BaseStyles.stencilZFailName, (int)StencilOp.Keep);
             }
             EditorGUILayout.Space();
         }
@@ -329,65 +340,79 @@ namespace SilentCelShading.Unity
 
         private static void SetCustom(Material material, CustomRenderingMode customMode)
         {
-            material.SetOverrideTag(BaseStyles.renderTypeName, BaseStyles.customRenderingModeNames[(int)customMode]);
+            if (!Enum.IsDefined(typeof(CustomRenderingMode), customMode)) customMode = CustomRenderingMode.Opaque;
+            material.SetOverrideTag(BaseStyles.renderTypeName, customMode == CustomRenderingMode.Opaque ? "Opaque" : customMode == CustomRenderingMode.Cutout ? "TransparentCutout" : "Transparent");
 
-            switch (customMode)
-            {
-                case CustomRenderingMode.Opaque:
-                    SetKeyword(material, BaseStyles.alphaTestOnName, false);
-                    SetKeyword(material, BaseStyles.alphaBlendOnName, false);
-                    SetKeyword(material, BaseStyles.alphaPremultiplyOnName, false);
-                    material.SetInt(BaseStyles.alphaToMaskName, (int)DepthWrite.Off);
-                    break;
-                case CustomRenderingMode.Cutout:
-                    SetKeyword(material, BaseStyles.alphaTestOnName, true);
-                    SetKeyword(material, BaseStyles.alphaBlendOnName, false);
-                    SetKeyword(material, BaseStyles.alphaPremultiplyOnName, false);
-                    material.SetInt(BaseStyles.alphaToMaskName, (int)DepthWrite.On);
-                    break;
-                case CustomRenderingMode.Fade:
-                    SetKeyword(material, BaseStyles.alphaTestOnName, false);
-                    SetKeyword(material, BaseStyles.alphaBlendOnName, true);
-                    SetKeyword(material, BaseStyles.alphaPremultiplyOnName, false);
-                    material.SetInt(BaseStyles.alphaToMaskName, (int)DepthWrite.Off);
-                    break;
-                case CustomRenderingMode.Premultiplied:
-                    SetKeyword(material, BaseStyles.alphaTestOnName, false);
-                    SetKeyword(material, BaseStyles.alphaBlendOnName, false);
-                    SetKeyword(material, BaseStyles.alphaPremultiplyOnName, true);
-                    material.SetInt(BaseStyles.alphaToMaskName, (int)DepthWrite.Off);
-                    break;
-            }
+            SynchronizeRenderingKeywords(material, RenderingMode.Custom, customMode);
+            material.SetInt(BaseStyles.alphaToMaskName, customMode == CustomRenderingMode.Cutout ? 1 : 0);
+        }
 
+        internal static void SynchronizeRenderingKeywords(Material material)
+        {
+            if (!material.HasProperty(BaseStyles.renderingModeName) || !material.HasProperty(BaseStyles.customRenderingModeName)) return;
+            var mode = (RenderingMode)material.GetFloat(BaseStyles.renderingModeName);
+            var custom = (CustomRenderingMode)material.GetFloat(BaseStyles.customRenderingModeName);
+            SynchronizeRenderingKeywords(material, mode, custom);
+        }
+
+        private static void SynchronizeRenderingKeywords(Material material, RenderingMode mode, CustomRenderingMode custom)
+        {
+            bool cutout = mode == RenderingMode.Cutout || (mode == RenderingMode.Custom && custom == CustomRenderingMode.Cutout);
+            bool blend = mode == RenderingMode.Fade || mode == RenderingMode.Additive || (mode == RenderingMode.Custom && custom == CustomRenderingMode.Fade);
+            bool premultiplied = mode == RenderingMode.Transparent || (mode == RenderingMode.Custom && custom == CustomRenderingMode.Premultiplied);
+            SetKeyword(material, BaseStyles.alphaTestOnName, cutout);
+            SetKeyword(material, BaseStyles.alphaBlendOnName, blend);
+            SetKeyword(material, BaseStyles.alphaPremultiplyOnName, premultiplied);
+        }
+
+        internal static void ValidateStencil(Material material)
+        {
+            if (!material.HasProperty("_Stencil") || material.GetInt("_Stencil") != 0) return;
+            material.SetInt(BaseStyles.stencilComparisonName, (int)CompareFunction.Disabled);
+            material.SetInt(BaseStyles.stencilOperationName, (int)StencilOp.Keep);
+            material.SetInt(BaseStyles.stencilFailName, (int)StencilOp.Keep);
+            material.SetInt(BaseStyles.stencilZFailName, (int)StencilOp.Keep);
+        }
+
+        internal static void UpdateRenderQueue(Material material)
+        {
+            var mode = (RenderingMode)material.GetFloat(BaseStyles.renderingModeName);
+            var custom = (CustomRenderingMode)material.GetFloat(BaseStyles.customRenderingModeName);
+            UpdateRenderQueue(material, mode, custom, (int)material.GetFloat(BaseStyles.renderQueueOverrideName));
+        }
+
+        private static void UpdateRenderQueue(Material material, RenderingMode mode, CustomRenderingMode custom, int queueOverride)
+        {
+            int queue;
+            if (mode == RenderingMode.Custom)
+                queue = custom == CustomRenderingMode.Cutout ? (int)RenderQueue.AlphaTest :
+                    custom == CustomRenderingMode.Fade || custom == CustomRenderingMode.Premultiplied ? (int)RenderQueue.Transparent : (int)RenderQueue.Geometry;
+            else
+                queue = blendModeProperties.TryGetValue(mode, out var props) ? props.RenderQueue : (int)RenderQueue.Geometry;
+            if (material.GetInt(BaseStyles.stencilComparisonName) == (int)CompareFunction.NotEqual) queue++;
+            material.renderQueue = queueOverride >= 0 ? queueOverride : queue;
+        }
+
+        internal static void ApplyRenderingPreset(Material material)
+        {
+            SetupMaterialWithRenderingMode(material,
+                (RenderingMode)material.GetFloat(BaseStyles.renderingModeName),
+                (CustomRenderingMode)material.GetFloat(BaseStyles.customRenderingModeName),
+                (int)material.GetFloat(BaseStyles.renderQueueOverrideName));
         }
 
         protected static void SetupMaterialWithRenderingMode(Material material, RenderingMode mode, CustomRenderingMode customMode, int renderQueueOverride)
         {
+            ValidateStencil(material);
             if (mode != RenderingMode.Custom)
             {
-                // Handle invalid render mode, which can happen when swapping shaders.
-                if (blendModeProperties.ContainsKey(mode)) 
-                {
-                    ApplyBlendModeProperties(material, blendModeProperties[mode]);
-                }
-                else
-                {
-                    ApplyBlendModeProperties(material, blendModeProperties[0]);
-                }
-                
+                if (!blendModeProperties.ContainsKey(mode)) mode = RenderingMode.Opaque;
+                material.SetOverrideTag(BaseStyles.renderTypeName, mode == RenderingMode.Cutout ? "TransparentCutout" : mode == RenderingMode.Opaque ? "Opaque" : "Transparent");
+                ApplyBlendModeProperties(material, blendModeProperties[mode]);
             }
             else
-            {
                 SetCustom(material, customMode);
-            }
-
-            // If Stencil is set to NotEqual, raise the queue by 1.
-            if (material.GetInt("_StencilComp") == (int)CompareFunction.NotEqual)
-            {
-                material.renderQueue += 1;
-            }
-            
-            material.renderQueue = (renderQueueOverride >= 0) ? renderQueueOverride : material.renderQueue;
+            UpdateRenderQueue(material, mode, customMode, renderQueueOverride);
         }
 
         protected static bool PropertyEnabled(MaterialProperty property)
@@ -520,6 +545,7 @@ namespace SilentCelShading.Unity
 
         protected static void SetKeyword(Material m, string keyword, bool state)
         {
+            if (m.IsKeywordEnabled(keyword) == state) return;
             if (state)
                 m.EnableKeyword(keyword);
             else

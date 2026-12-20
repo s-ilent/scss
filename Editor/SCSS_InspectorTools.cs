@@ -206,8 +206,11 @@ namespace SilentCelShading.Unity
 		public static Material[] WithMaterialPropertyDropdown(MaterialProperty prop, string[] options, MaterialEditor editor)
 		{
 			int selection = (int)prop.floatValue;
+			bool previousMixedValue = EditorGUI.showMixedValue;
+			EditorGUI.showMixedValue = prop.hasMixedValue;
 			EditorGUI.BeginChangeCheck();
 			selection = EditorGUILayout.Popup(prop.displayName, (int)selection, options);
+			EditorGUI.showMixedValue = previousMixedValue;
 
 			if (EditorGUI.EndChangeCheck())
 			{
@@ -222,8 +225,11 @@ namespace SilentCelShading.Unity
 		public static Material[] WithMaterialPropertyDropdown(MaterialProperty prop, GUIContent label, string[] options, MaterialEditor editor)
 		{
 			int selection = (int)prop.floatValue;
+			bool previousMixedValue = EditorGUI.showMixedValue;
+			EditorGUI.showMixedValue = prop.hasMixedValue;
 			EditorGUI.BeginChangeCheck();
 			selection = EditorGUILayout.Popup(label, (int)selection, options);
+			EditorGUI.showMixedValue = previousMixedValue;
 
 			if (EditorGUI.EndChangeCheck())
 			{
@@ -239,8 +245,11 @@ namespace SilentCelShading.Unity
 		public static Material[] WithMaterialPropertyDropdownNoLabel(MaterialProperty prop, string[] options, MaterialEditor editor)
 		{
 			int selection = (int)prop.floatValue;
+			bool previousMixedValue = EditorGUI.showMixedValue;
+			EditorGUI.showMixedValue = prop.hasMixedValue;
 			EditorGUI.BeginChangeCheck();
 			selection = EditorGUILayout.Popup((int)selection, options);
+			EditorGUI.showMixedValue = previousMixedValue;
 
 			if (EditorGUI.EndChangeCheck())
 			{

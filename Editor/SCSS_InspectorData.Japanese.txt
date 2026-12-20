@@ -131,6 +131,9 @@ _Columns.tooltip = 1つの横列に存在するフレームの数を設定しま
 _ContactShadowDistance = 影の広がり
 _ContactShadowDistance.tooltip = 接触影が到達できる最大サイズを設定します。この値が低いほど、接触影はより鮮明で定義されます。高い値はパフォーマンスに影響を与えます。
 
+_ContactShadowSoftness = 影の柔らかさ
+_ContactShadowSoftness.tooltip = 接触影の輪郭の柔らかさを設定します。0 では輪郭がくっきりします。値を上げると輪郭が柔らかくなり、影を落とす物体から離れるほど効果が強くなります。
+
 _ContactShadowSteps = 影のステップ
 _ContactShadowSteps.tooltip = 接触影の品質を設定します。ステップ数が多いほど、より多くの計算が行われ、影がより正確になります。ただし、これにはパフォーマンスのコストが伴います。
 
@@ -140,8 +143,6 @@ _Crosstone2ndSeparation.tooltip = 2つ目のトーンをトーンテクスチャ
 _CrosstoneToneSeparation = 1stトーンブレンドモード
 _CrosstoneToneSeparation.tooltip = アルベドテクスチャにトーンをブレンドする方法を指定します。Combinedは一方を他方に統合し、Seperateは統合しません。
 
-_CustomFresnelColor = エミッシブリム
-_CustomFresnelColor.tooltip = RGBは、加算リムライトの色を設定します。アルファは、エフェクトのパワー／幅をコントロールします。
 
 _Cutoff = カットアウトしきい値
 _Cutoff.tooltip = 透過性カットオフのしきい値。カットオフ値以下の値は完全に透明になります。
@@ -220,6 +221,9 @@ _DetailMap4UV.tooltip = 4番目の詳細マップに使用するUVチャンネ�
 
 _DiffuseGeomShadowFactor = 幾何陰・遮蔽
 _DiffuseGeomShadowFactor.tooltip = 幾何学的シャドウイング機能のパワーをコントロールします。この機能は、拡散光が斜めになったときのフォールオフを変えます。よりリアルになりますが、セルシェーディングには望ましくない場合もあります。
+
+_DiffuseFuzziness = 毛羽立ち
+_DiffuseFuzziness.tooltip = 0より大きい場合、微細な繊維による光散乱を拡散反射に加え、ふわふわとした質感を表現します。セルシェーディングの光の当たり方が変化する点にご注意ください。
 
 _EmissionDetailParams = エミッション詳細パラメータ
 _EmissionDetailParams.tooltip = XY: スクロール速度、ZW: 位相
@@ -350,8 +354,6 @@ _LightMultiplyAnimated.tooltip = 出力値を変更します。この値が低�
 _LightRampType = 照明ランプの種類
 _LightRampType.tooltip = ライトランプを左右ではなく、下から上に向けて使用する場合や、全く使用しない場合などです。
 
-_LightSkew = ライトスキュー
-_LightSkew.tooltip = 受け取った照明の方向を歪めます。デフォルトは(1, 0.1, 1, 0)で、これはX軸とZ軸が通常の強さに対応し、Y軸の効果を減少させます。これにより、セルシェーディングされたモデルで奇妙に見える、上や下からのきついライトを防ぐことができます。しかし、これはあくまでも初期設定です...。
 
 _LightWrappingCompensationFactor = 減光
 _LightWrappingCompensationFactor.tooltip = セルシェーディング特有の光の回り込みに対する補正係数。セルシェーディングされたモデルの場合、これは0.75程度にしてください。リアルなライティングでは、これを1に設定して無効にします。

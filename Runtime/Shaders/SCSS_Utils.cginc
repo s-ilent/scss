@@ -28,12 +28,6 @@
     #define UNITY_POSITION(pos) float4 pos : SV_POSITION
 #endif
 
-// URP defines _CameraDepthTexture in DeclareDepthTexture.cginc
-#if !defined(SCSS_IS_URP)
-sampler2D_float _CameraDepthTexture;
-float4 _CameraDepthTexture_TexelSize;
-#endif
-
 #define sRGB_Luminance float3(0.2126, 0.7152, 0.0722)
 
 half luminance(const float3 linearCol) {
@@ -42,7 +36,18 @@ half luminance(const float3 linearCol) {
 
 #ifndef FLT_EPS
 // Epsilon value for floating point numbers that we can't allow to reach 0
-#define FLT_EPS 1e-5
+
+#define MEDIUMP_FLT_MAX    65504.0
+#define MEDIUMP_FLT_MIN    0.00006103515625
+
+#ifdef TARGET_MOBILE
+#define FLT_EPS            MEDIUMP_FLT_MIN
+#define saturateMediump(x) min(x, MEDIUMP_FLT_MAX)
+#else
+#define FLT_EPS            1e-5
+#define saturateMediump(x) x
+#endif
+
 #endif
 
 bool inMirror()
@@ -276,6 +281,11 @@ inline half OneMinusReflectivityFromMetallic_local(half metallic)
     //                  = alpha - metallic * alpha
     half oneMinusDielectricSpec = unity_ColorSpaceDielectricSpec.a;
     return oneMinusDielectricSpec - metallic * oneMinusDielectricSpec;
+}
+
+half OneMinusReflectivityFromSpecular_local(half3 specularColor)
+{
+    return 1.0 - max(max(specularColor.r, specularColor.g), specularColor.b);
 }
 
 inline float3 BlendNormalsPD(float3 n1, float3 n2) {
@@ -599,14 +609,6 @@ half IsotropicNDFFiltering(half3 normal, half roughness2) {
 // Based on Filament - https://github.com/google/filament
 //------------------------------------------------------------------------------
 
-struct ScreenSpaceRay {
-    float3 ssRayStart;
-    float3 ssRayEnd;
-    float3 ssViewRayEnd;
-    float3 uvRayStart;
-    float3 uvRay;
-};
-
 float2 uvToRenderTargetUV(float2 uv) {
     #if UNITY_UV_STARTS_AT_TOP
     return float2(uv.x, 1.0 - uv.y);
@@ -615,90 +617,173 @@ float2 uvToRenderTargetUV(float2 uv) {
     #endif
 }
 
-void initScreenSpaceRay(out ScreenSpaceRay ray, float3 wsRayStart, float3 wsRayDirection, float wsRayLength) {
-    float4x4 worldToClip = UNITY_MATRIX_VP;
-    float4x4 viewToClip = UNITY_MATRIX_P;
+// NDC depth = dot(gradient, NDC.xy) + A + B / eyeDepth (perspective),
+// or a linear function of eye depth (orthographic). Includes oblique projections.
+float getDepthProjectionScale(float4x4 p, bool ortho) {
+    float scale = ortho ? p._m22 : p._m23;
+    if (any(float2(p._m20, p._m21) != 0.0)) {
+        float2 gradient = float2(p._m20 * p._m11 - p._m21 * p._m10,
+                                 p._m21 * p._m00 - p._m20 * p._m01) /
+                          (p._m00 * p._m11 - p._m01 * p._m10);
+        scale -= dot(gradient, ortho ? float2(p._m02, p._m12) : float2(p._m03, p._m13));
+    }
+    return abs(scale);
+}
 
-    // ray end in world space
-    float3 wsRayEnd = wsRayStart + wsRayDirection * wsRayLength;
+// For the same screen position, the view-depth gap is dz / this factor.
+float viewDepthGapDenominator(float dz, float invW, float scale, bool ortho) {
+    return ortho ? scale : invW * (scale * invW + dz);
+}
 
-    // ray start/end in clip space (z is inverted: [1,0])
-    float4 csRayStart = mul(worldToClip, float4(wsRayStart, 1.0));
-    float4 csRayEnd = mul(worldToClip, float4(wsRayEnd, 1.0));
-    float4 csViewRayEnd = csRayStart + mul(viewToClip, float4(0.0, 0.0, wsRayLength, 0.0));
+// Convert Unity's sampled device depth to the GPU projection's NDC convention.
+float sampleCameraDepthNDC(float2 uv) {
+    #if defined(SCSS_IS_URP)
+        float depth = SampleSceneDepth(uv);
+    #else
+        float depth = sampleRawCameraDepth(TransformStereoScreenSpaceTex(uv, 1.0));
+    #endif
+    #if defined(UNITY_REVERSED_Z)
+        return depth;
+    #else
+        return lerp(UNITY_NEAR_CLIP_VALUE, 1.0, depth);
+    #endif
+}
 
-    // ray start/end in screen space (z is inverted: [1,0])
-    ray.ssRayStart = csRayStart.xyz * (1.0 / csRayStart.w);
-    ray.ssRayEnd = csRayEnd.xyz * (1.0 / csRayEnd.w);
-    ray.ssViewRayEnd = csViewRayEnd.xyz * (1.0 / csViewRayEnd.w);
+// Positive when the sampled surface is closer to the camera than the ray.
+bool sampleScreenSpaceDepthGap(float3 uvPosition, out float dz) {
+    dz = 0.0;
+    #if defined(UNITY_REVERSED_Z)
+        if (uvPosition.z < 0.0 || uvPosition.z > 1.0) return false;
+        dz = sampleCameraDepthNDC(uvPosition.xy) - uvPosition.z;
+    #else
+        if (uvPosition.z < UNITY_NEAR_CLIP_VALUE || uvPosition.z > 1.0) return false;
+        dz = uvPosition.z - sampleCameraDepthNDC(uvPosition.xy);
+    #endif
+    return true;
+}
 
-    // convert all to uv (texture) space (z is inverted: [1,0])
-    float3 uvRayEnd = float3(ray.ssRayEnd.xy * 0.5 + 0.5, ray.ssRayEnd.z);
-    ray.uvRayStart = float3(ray.ssRayStart.xy * 0.5 + 0.5, ray.ssRayStart.z);
+float clipNearPlaneDistance(float4 clip) {
+    #if defined(UNITY_REVERSED_Z)
+    return clip.w - clip.z;
+    #else
+    return clip.z - UNITY_NEAR_CLIP_VALUE * clip.w;
+    #endif
+}
+
+// Fraction of a screen-space segment inside the eye viewport.
+float clipScreenRayToViewport(float2 origin, float2 delta) {
+    float2 edge = lerp(origin, 1.0 - origin, step(0.0, delta));
+    float2 t = edge / max(abs(delta), 1e-6);
+    return min(1.0, min(t.x, t.y));
+}
+
+float screenEdgeFade(float2 uv) {
+    float2 fade = max(12.0 * abs(uv - 0.5) - 5.0, 0.0);
+    return saturate(1.0 - dot(fade, fade));
+}
+
+struct ScreenSpaceRay {
+    float3 uvRayStart;
+    float3 uvRay;
+    float2 invW;
+    float lengthFraction;
+    float viewportFraction;
+};
+
+bool initScreenSpaceRay(out ScreenSpaceRay ray, float3 wsRayStart, float3 wsRayDirection, float wsRayLength) {
+    ray = (ScreenSpaceRay)0;
+    float4 csRayStart = mul(UNITY_MATRIX_VP, float4(wsRayStart, 1.0));
+    float4 csRay = mul(UNITY_MATRIX_VP, float4(wsRayDirection * wsRayLength, 0.0));
+    float4 csRayEnd = csRayStart + csRay;
+
+    // Clip the world-space ray before performing the perspective divide.
+    float nearStart = clipNearPlaneDistance(csRayStart);
+    float nearEnd = clipNearPlaneDistance(csRayEnd);
+    if (csRayStart.w <= 1e-5 || nearStart <= 0.0) return false;
+
+    ray.lengthFraction = 1.0;
+    if (nearEnd < 0.0)
+        ray.lengthFraction = nearStart / (nearStart - nearEnd);
+    if (csRayEnd.w <= 1e-5)
+        ray.lengthFraction = min(ray.lengthFraction, (csRayStart.w - 1e-5) / -csRay.w);
+    csRayEnd = csRayStart + csRay * ray.lengthFraction;
+    if (csRayEnd.w <= 0.0) return false;
+
+    // Convert to texture coordinates, keeping reciprocal W for ray distances.
+    ray.invW = float2(rcp(csRayStart.w), rcp(csRayEnd.w));
+    ray.uvRayStart = csRayStart.xyz * ray.invW.x;
+    float3 uvRayEnd = csRayEnd.xyz * ray.invW.y;
+    ray.uvRayStart.xy = uvToRenderTargetUV(ray.uvRayStart.xy * 0.5 + 0.5);
+    uvRayEnd.xy = uvToRenderTargetUV(uvRayEnd.xy * 0.5 + 0.5);
+    if (any(ray.uvRayStart.xy <= 0.0) || any(ray.uvRayStart.xy >= 1.0)) return false;
+
     ray.uvRay = uvRayEnd - ray.uvRayStart;
+    ray.viewportFraction = clipScreenRayToViewport(ray.uvRayStart.xy, ray.uvRay.xy);
+    return true;
+}
+
+// Evaluate the two confidence ramps with a single division in device depth.
+float contactShadowConfidence(float dz, float denominator, float thickness, float bias, float radius) {
+    float lower = max(0.5 * bias, bias - radius);
+    float rise = 2.0 * bias - lower;
+    float fall = 0.25 * thickness + radius;
+    float nearRamp = (dz - lower * denominator) * fall;
+    float farRamp = ((thickness + radius) * denominator - dz) * rise;
+    return saturate(min(nearRamp, farRamp) / (denominator * rise * fall));
 }
 
 float screenSpaceContactShadow(float3 lightDirection, float3 shadingPosition,
-    float2 screenPosition, float kDistanceMax = 0.1, uint kStepCount = 8) {
+    float maxDistance, uint maxSteps, float softness) {
+    if (maxDistance <= 0.0 || maxSteps == 0) return 0.0;
     ScreenSpaceRay rayData;
-    initScreenSpaceRay(rayData, shadingPosition, lightDirection, kDistanceMax);
+    if (!initScreenSpaceRay(rayData, shadingPosition, lightDirection, maxDistance)) return 0.0;
 
-    // step size
-    float dt = 1.0 / float(kStepCount);
+    // Short screen-space rays need fewer depth samples.
+    float2 pixelRay = abs(rayData.uvRay.xy) * _ScreenParams.xy * rayData.viewportFraction;
+    float pixelSpan = max(pixelRay.x, pixelRay.y);
+    uint steps = (uint)min(float(maxSteps), max(1.0, ceil(pixelSpan)));
+    float dt = rcp(float(steps));
 
-    // tolerance
-    float tolerance = abs(rayData.ssViewRayEnd.z - rayData.ssRayStart.z) * dt;
+    // Dither undersampled rays to break up regular sampling artifacts.
+    float noise = interleaved_gradient(floor(rayData.uvRayStart.xy * _ScreenParams.xy));
+    float phase = 0.5 + (noise - 0.5) * 0.5 * saturate(pixelSpan * dt - 1.0);
 
-    // dither the ray with noise
-    float dither = interleaved_gradient(screenPosition * _ScreenParams) - 0.5;
-    float4 dither4 = getR2_RGBA(screenPosition * _ScreenParams) - 0.5;
-
-    // normalized position on the ray (0 to 1)
-    float t = dt * dither + dt;
-
-    // cast a ray in the direction of the light
-    float occlusion = 0.0;
-    float softOcclusion = 0.0;
-	float firstHit = kStepCount;
-
-    float3 ray;
-    uint di = 0; // dither index
-    for (uint i = 0 ; i < kStepCount ; ++i, t += dt) {
-        ray = rayData.uvRayStart + rayData.uvRay * t;
-        float2 sampleUV = uvToRenderTargetUV(ray.xy);
-        sampleUV = TransformStereoScreenSpaceTex(sampleUV, 1.0);
-
-        // In URP, _CameraDepthTexture is float; in BIRP sampler2D_float.
-        #if defined(SCSS_IS_URP)
-        // Use URP's SampleSceneDepth (assumes this file is included after Core.cginc/DeclareDepthTexture.cginc in URP context)
-        // But SCSS_Utils is included early. We rely on the fact that DeclareDepthTexture is included in SCSS_CompatURP.cginc
-        // However, we cannot use URP functions here if they are not defined yet or conflicts occur.
-        // We will assume _CameraDepthTexture is available as a texture object in URP context.
-        float z = SAMPLE_TEXTURE2D_X_LOD(_CameraDepthTexture, sampler_LinearClamp, sampleUV, 0.0).r;
-        #else
-        float z = tex2Dlod(_CameraDepthTexture, float4(sampleUV, 0.0, 0.0)).r;
-        #endif
-
-        float dz = z - ray.z;
-        if (abs(tolerance - dz) < tolerance) {
-			firstHit = min(firstHit, float(i));
-            occlusion += 1.0;
-			softOcclusion += saturate(kDistanceMax - dz);
-
-            // try again with different dither offset
-            // t = (dt * i - dt) + dt * dither4[di&3];
-
-            di++;
-        }
+    // Remap to 0-16 degree span.
+    float thickness = clamp(maxDistance * 0.18, 0.002, 0.015);
+    float bias = max(0.0005, thickness * 0.05);
+    float penumbraScale = 0.0;
+    if (softness > 0.0) {
+        float lightZ = mul((float3x3)UNITY_MATRIX_V, lightDirection).z;
+        penumbraScale = maxDistance * (0.2867454 * saturate(softness)) * sqrt(saturate(1.0 - lightZ * lightZ));
     }
+    float maxGap = thickness + min(penumbraScale, 0.5 * thickness);
+    bool ortho = unity_OrthoParams.w > 0.5;
+    float depthScale = getDepthProjectionScale(UNITY_MATRIX_P, ortho);
 
-	// soft occlusion, includes distance falloff
-	occlusion = saturate(4 * softOcclusion * (1.0 - (firstHit / kStepCount)));
+    // Cast the ray towards the light, with more samples near the receiver.
+    float occlusion = 0.0;
+    [loop]
+    for (uint i = 0; i < steps; ++i) {
+        float u = (float(i) + phase) * dt;
+        float t = rayData.viewportFraction * u * (0.45 + 0.55 * u);
+        float3 uvRayPosition = rayData.uvRayStart + rayData.uvRay * t;
+        float dz;
+        if (!sampleScreenSpaceDepthGap(uvRayPosition, dz)) break;
+        if (dz <= 0.0) continue;
 
-    // we fade out the contribution of contact shadows towards the edge of the screen
-    // because we don't have depth data there
-    float2 fade = max(12.0 * abs(ray.xy - 0.5) - 5.0, 0.0);
-    occlusion *= saturate(1.0 - dot(fade, fade));
+        // Reject depths outside the shadow thickness and maximum penumbra.
+        float invW = lerp(rayData.invW.x, rayData.invW.y, t);
+        float denominator = viewDepthGapDenominator(dz, invW, depthScale, ortho);
+        if (dz > maxGap * denominator || denominator <= 0.0) continue;
+
+        // Use world-space distance for the penumbra and shadow falloff.
+        float distanceFraction = rayData.lengthFraction * t * rayData.invW.y / invW;
+        float radius = min(penumbraScale * distanceFraction, 0.5 * thickness);
+        float confidence = contactShadowConfidence(dz, denominator, thickness, bias, radius);
+        float fade = saturate(2.0 * (1.0 - distanceFraction));
+        occlusion = max(occlusion, confidence * fade * screenEdgeFade(uvRayPosition.xy));
+        if (occlusion >= fade) break;
+    }
     return occlusion;
 }
 
@@ -767,6 +852,15 @@ float fastRcpSqrtNR2(float inX)
 half pow5(half x) {
     half x2 = x * x;
     return x2 * x2 * x;
+}
+
+// Isotropic thin-layer asperity scattering approximation.
+// https://blog.selfshadow.com/publications/s2020-shading-course/patry/slides/
+float AsperityScattering(float NoL, float NoV)
+{
+    float inv = rcp(max(NoL + NoV, 1e-5));
+    float x = NoL * NoV * inv;
+    return NoL * inv * (1.0 - 1.47936 * x * x);
 }
 
 // BRDF based on implementation in Filament.
@@ -875,6 +969,55 @@ half3 F_Schlick(const half3 f0, half f90, half VoH) {
     return f0 + (f90 - f0) * pow5(1.0 - VoH);
 }
 
+// Co-oriented Kajiya-Kay lobes, in sharp / medium / broad order.
+float3 SilkExponents(float smoothness)
+{
+    return float3(40.0, 9.0, 2.0) * (exp2(3.0 * saturate(smoothness) - 1.0) / 1.5);
+}
+
+float2 SilkProjection(float3 T, float3 B, float3 direction, float anisotropy)
+{
+    float2 ToD_BoD = float2(dot(T, direction), dot(B, direction));
+    return anisotropy < 0.0 ? ToD_BoD.yx : ToD_BoD;
+}
+
+float SilkAspect(float anisotropy)
+{
+    float a = saturate(abs(anisotropy));
+    return (1.0 - a) / (1.0 + a);
+}
+
+float3 D_Silk(float2 ToH_BoH, float smoothness, float anisotropy)
+{
+    float2 h2 = ToH_BoH * ToH_BoH;
+    float strand = saturate(1.0 - h2.y - SilkAspect(anisotropy) * h2.x);
+    return pow(strand.xxx, SilkExponents(smoothness));
+}
+
+float3 DFG_Silk(float NoV, float2 ToV_BoV, float smoothness, float anisotropy)
+{
+    float2 v2 = ToV_BoV * ToV_BoV;
+    float k = SilkAspect(anisotropy);
+    float3 e = SilkExponents(smoothness);
+    float variance = 0.206837 + 0.022697 * NoV;
+    float3 u = 1.0 + e * (variance + 0.082777 * v2.x);
+    float3 v = 1.0 + e * k * (variance + 0.082777 * v2.y);
+    float3 offset = (v2.y / u + k * v2.x / v) * (0.724055 * (1.0 - 0.775595 * NoV));
+    return rsqrt(u * v) * exp(-e * offset);
+}
+
+half3 SilkPalette(float3 weights, half3 color2, half3 color3)
+{
+    // Fixed peak gains from the layered-strand prototype.
+    return 1.25 * (1.25 * weights.x + weights.y * color2 + weights.z * color3);
+}
+
+half3 SpecularPalette(half intensity, half3 color2, half3 color3)
+{
+    half2 band = saturate(intensity * 2.0 - half2(0.0, 1.0));
+    return lerp(lerp(color3, color2, band.x), 1.0, band.y);
+}
+
 #if !defined(SCSS_IS_URP)
 half3 F_Schlick(const half3 f0, half VoH) {
     half f = pow(1.0 - VoH, 5.0);
@@ -891,14 +1034,61 @@ half3 ShiftTangent (half3 T, half3 N, half shift)
 	half3 shiftedT = T + shift * N;
 	return normalize(shiftedT);
 }
+
+half shapeCelHighlight(half spec, half steps, half softness)
+{
+    spec *= steps;
+
+    float width = min(0.5, max(fwidth(spec), 1e-4));
+    width = lerp(width, 0.5, softness);
+
+    return (floor(spec) + smoothstep(
+        0.5 - width,
+        0.5 + width,
+        frac(spec)
+    )) / steps;
+}
+
+half3 CelStrandSpecular (half NoH, half ToH, half anisotropy, half smoothness, half steps, half softness, half3 color2, half3 color3)
+{
+    const half shift = 0.25h;
+    const half secondaryStrength = 0.35h;
+
+    half a = abs(anisotropy);
+    half exponent = max(smoothness * 80.0h, 0.02h);
+
+    half iso = 0.5h * NoH + 0.5h;
+    iso *= iso;
+
+    // Tilt the secondary strand towards the surface normal
+    half ToH2 = (ToH + shift * NoH) * rsqrt(1.0h + shift * shift);
+
+    half base1 = lerp(iso, saturate(1.0h - ToH * ToH), a);
+    half base2 = lerp(iso, saturate(1.0h - ToH2 * ToH2), a);
+
+    half spec1 = pow(base1, exponent * 0.5h);
+    half spec2 = pow(base2, exponent * 0.25h);
+
+    spec1 *= lerp(1.0h, smoothstep(-1.0h, 0.0h, ToH), a);
+    spec2 *= lerp(1.0h, smoothstep(-1.0h, 0.0h, ToH2), a);
+
+    half3 tint1 = SpecularPalette(spec1, color2, color3);
+    half3 tint2 = SpecularPalette(spec2, color2, color3);
+
+    spec1 = shapeCelHighlight(spec1, steps, softness);
+    spec2 = shapeCelHighlight(spec2, steps, softness);
+
+    return spec1 * tint1 + spec2 * secondaryStrength * a * tint2;
+}
+
 #endif
 
 half StrandSpecular(half3 T, half3 H, half exponent, half strength)
 {
 	//half3 H = normalize(L+V);
-	half dotTH = dot(T, H);
-	half sinTH = sqrt(1.0-dotTH*dotTH);
-	half dirAtten = smoothstep(-1.0, 0.0, dotTH);
+	half dotTH = clamp(dot(T, H), -1.0h, 1.0h);
+    half sinTH = sqrt(saturate(1.0h - dotTH * dotTH));
+	half dirAtten = smoothstep(-1.0h, 0.0h, dotTH);
 	return dirAtten * pow(sinTH, exponent) * strength;
 }
 

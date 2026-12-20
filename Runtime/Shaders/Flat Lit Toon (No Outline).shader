@@ -44,7 +44,7 @@ Shader "Silent's Cel Shading/Lightramp"
 		[Enum(CardinalDir)]	_SDFFrontVector("SDF Front", Float) = 4
 		[Enum(CardinalDir)]	_SDFRightVector("SDF Right", Float) = 1
 		//[Space]
-		[Enum(OutlineMode)] _OutlineMode("Outline Mode", Float) = 1.0
+		[Enum(OutlineMode)] _OutlineMode("Outline Mode", Float) = 0.0
 		_OutlineMask("Outline Map", 2D) = "white" {}
 		_OutlineZPush("Outline Z Push", Float) = 0.0
 		[Enum(OutlineCalculationMode)]_OutlineCalculationMode("Outline Calculation Mode", Float) = 0
@@ -75,6 +75,8 @@ Shader "Silent's Cel Shading/Lightramp"
 		//[Space]
 		[Enum(SpecularType)] _SpecularType ("Specular Type", Float) = 0.0
         _SpecColor("Specular", Color) = (1,1,1)
+        _SpecColor2nd("_SpecColor2nd", Color) = (1,1,1,1)
+		_SpecColor3rd("_SpecColor3rd", Color) = (1,1,1,1)
 		_SpecGlossMap ("Specular Map", 2D) = "white" {}
 		[ToggleUI]_UseMetallic ("Use as Metallic", Float) = 0.0
 		[ToggleUI]_UseEnergyConservation ("Energy Conservation", Float) = 0.0
@@ -238,6 +240,7 @@ Shader "Silent's Cel Shading/Lightramp"
 		//[Space]
 		[Toggle(_CONTACTSHADOWS)]_UseContactShadows ("Use Contact Shadows", Float) = 0
 		_ContactShadowDistance("Max Distance", Range(0.01, 0.2)) = 0.1
+		_ContactShadowSoftness("Shadow Softness", Range(0, 1)) = 1
 		[IntRange]_ContactShadowSteps("Steps", Range(2, 32)) = 8
 		//[Space]
 		[ToggleUI]_UseAnimation ("Use Animation", Float) = 0.0
@@ -287,8 +290,9 @@ Shader "Silent's Cel Shading/Lightramp"
 		//[Space]
 		[Enum(LightingCalculationType)] _LightingCalculationType ("Lighting Calculation Type", Float) = 3.0
 		[Enum(IndirectShadingType)] _IndirectShadingType ("Indirect Shading Type", Float) = 0.0
-		_LightSkew ("Light Skew", Vector) = (1, 0.1, 1, 0)
+
         _DiffuseGeomShadowFactor ("Diffuse Geometric Shadowing Factor", Range(0, 1)) = 1
+        _DiffuseFuzziness ("Diffuse Fuzziness", Range(0, 1)) = 0
         _LightWrappingCompensationFactor("Light Wrapping Compensation Factor", Range(0.5, 1)) = 0.8
 		//[Space]
 		//[Space]
@@ -391,6 +395,7 @@ Shader "Silent's Cel Shading/Lightramp"
             // URP keyword setup
 
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile_fragment _ _LIGHT_LAYERS
 
             #if defined(SHADER_API_MOBILE) // Android/iOS
             // On mobile, disable some features for extra performance.

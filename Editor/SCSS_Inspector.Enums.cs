@@ -136,7 +136,8 @@ namespace SilentCelShading.Unity
             Anisotropic = 3,
             Cel = 4,
             CelStrand = 5,
-            Glinty = 6
+            Glinty = 6,
+            Silk = 7
         }
 
         public enum LightingCalculationType

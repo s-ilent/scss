@@ -266,8 +266,7 @@ VertexOutput vert(appdata_full_local v) {
 	// Todo: Does extraData.xz still need to be cleared?
 
     // Simple inventory handling.
-	float2 inventoryTexcoord = postTexcoords.uv[_InventoryUVSec];
-    float inventoryMask = getInventoryMask(inventoryTexcoord);
+    float inventoryMask = getInventoryMask(postTexcoords);
 
 	// Apply the inventory mask.
     // Set the output variables based on the mask to completely remove it.
@@ -501,7 +500,10 @@ inline VertexOutput CalculateFurPosition(VertexOutput v, float furLength, int la
 	v.pos.xyz = v.pos + normalOS * furLengthCm;
 	// Todo: Finish randomization.
 	v.pos.xyz += randomPointForFur(v.uvPack0.xy, v.uvPack0.yz) * _FurRandomization * furLengthCm;
-	v.pos.y -= _FurGravity * furLengthCm;
+
+	float3 gravityWS = float3(0, -_FurGravity, 0);
+	float3 gravityOS = GetWorldToObjectMatrix()._m01_m11_m21 * (-_FurGravity * furLengthCm);
+	v.pos.xyz += gravityOS;
 
 	return v;
 }
@@ -546,6 +548,7 @@ void geom_fur(triangle VertexOutput IN[3], inout TriangleStream<VertexOutput> tr
 		int currentLayer = instanceID;
 
 		o = CalculateFurPosition(o, o.extraData.x * layerCountScale, currentLayer, maxLayers);
+		o.worldPos.xyz = mul(GetObjectToWorldMatrix(), o.pos).xyz;
 		ObjectToClipAndTransferData(o);
 		o.pos = ApplyNearVertexSquishing(o.pos);
 

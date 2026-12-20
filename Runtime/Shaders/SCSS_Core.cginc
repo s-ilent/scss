@@ -73,7 +73,11 @@ half getRemappedLight(half perceptualRoughness, SCSS_LightParam d)
 {
 	half diffuseShadowing = DisneyDiffuse(abs(d.NdotV), abs(d.NdotL), d.LdotH, perceptualRoughness);
 	half remappedLight = d.NdotL * LerpOneTo(diffuseShadowing, _DiffuseGeomShadowFactor);
-	return remappedLight;
+
+	half diffuseFuzz = AsperityScattering(saturate(d.NdotL), abs(d.NdotV));
+	diffuseFuzz += min(remappedLight, 0.0);
+    
+	return lerp(remappedLight, diffuseFuzz, _DiffuseFuzziness);
 }
 
 half applyAttenuation(half NdotL, half attenuation) {
@@ -177,16 +181,29 @@ half3 getIndirectSpecular(SCSS_Input c, SCSS_ShadingParam p, SCSS_LightParam d, 
         return 0.0;
     #endif
 
-    bool isCloth = (_SpecularType == 2);
+    half3 environmentSpecular;
+    #if defined(_METALLICGLOSSMAP)
+    if (_SpecularType == 7) // Silk
+    {
+        float2 ToV_BoV = SilkProjection(p.anisotropicT, p.anisotropicB, p.view, p.anisotropy);
+        float3 dfg = DFG_Silk(saturate(d.NdotV), ToV_BoV, c.smoothness, p.anisotropy);
+        environmentSpecular = SilkPalette(dfg, _SpecColor2nd.rgb, _SpecColor3rd.rgb)
+            * c.specColor * saturate(4.0 * d.NdotV);
+    }
+    else
+    #endif
+    {
+        bool isCloth = (_SpecularType == 2);
 
-    // Lookup DFG (Distribution / Fresnel / Geometric) from LUT
-    // This approximates the integral of the microfacet BRDF
-    half3 dfg = PrefilteredDFG_LUT(d.NdotV, c.perceptualRoughness);
-    half3 dfgEnergyCompensation = specularDFGEnergyCompensation(dfg, c.specColor, isCloth);
-    half3 environmentSpecular = specularDFG(dfg, c.specColor, isCloth) * dfgEnergyCompensation;
+        // Lookup DFG (Distribution / Fresnel / Geometric) from LUT
+        // This approximates the integral of the microfacet BRDF
+        half3 dfg = PrefilteredDFG_LUT(d.NdotV, c.perceptualRoughness);
+        half3 dfgEnergyCompensation = specularDFGEnergyCompensation(dfg, c.specColor, isCloth);
+        environmentSpecular = specularDFG(dfg, c.specColor, isCloth) * dfgEnergyCompensation;
+    }
 
     // Attenuate reflections coming from below the geometric horizon
-    half horizon = min(1.0 + dot(d.reflDir, p.normal), 1.0);
+    half horizon = min(1.0 + dot(d.reflDir, p.geometricNormal), 1.0);
     half horizonOcclusion = horizon * horizon;
 
     return environmentSpecular * indirectColor * horizonOcclusion * _GlossyReflections;
@@ -199,8 +216,17 @@ half3 getDirectSpecular(SCSS_Input c, SCSS_ShadingParam p, SCSS_LightParam d, Co
     half roughness = PerceptualRoughnessToRoughness(c.perceptualRoughness);
     roughness = max(roughness, 0.002);
 
-    // PBR Specular (GGX, Anisotropic, Cloth)
+    // Specular with environment reflections (GGX, Anisotropic, Cloth, Silk)
     #if defined(_METALLICGLOSSMAP)
+        if (_SpecularType == 7) // Silk
+        {
+            float2 ToH_BoH = SilkProjection(p.anisotropicT, p.anisotropicB, d.halfDir, p.anisotropy);
+            float3 D = D_Silk(ToH_BoH, c.smoothness, p.anisotropy);
+            half3 silkSpecularTerm = SilkPalette(D, _SpecColor2nd.rgb, _SpecColor3rd.rgb)
+                * saturate(d.NdotL) * saturate(4.0 * d.NdotV);
+            return silkSpecularTerm * c.specColor * l.color * attenuation * _SpecularHighlights;
+        }
+
         d = saturate(d);
 
         half V = 0;
@@ -227,8 +253,17 @@ half3 getDirectSpecular(SCSS_Input c, SCSS_ShadingParam p, SCSS_LightParam d, Co
 
             half ToH = dot(t, d.halfDir);
             half BoH = dot(b, d.halfDir);
+            half ToV = dot(t, p.view);
+            half BoV = dot(b, p.view);
+            half ToL = dot(t, l.direction);
+            half BoL = dot(b, l.direction);
 
-            V = V_SmithGGXCorrelated(roughness, d.NdotV, d.NdotL);
+            V = V_SmithGGXCorrelated_Anisotropic(
+                at, ab,
+                ToV, BoV,
+                ToL, BoL,
+                d.NdotV, d.NdotL
+            );
             D = D_GGX_Anisotropic(at, ab, ToH, BoH, d.NdotH);
             break;
         }
@@ -241,31 +276,37 @@ half3 getDirectSpecular(SCSS_Input c, SCSS_ShadingParam p, SCSS_LightParam d, Co
 
     // Stylized Specular (Cel, Strand)
     #if defined(_SPECGLOSSMAP)
+        half3 celSpecularTerm = 0;
+
         if (_SpecularType == 4) // Cel Standard
         {
             half specMask = sharpenLighting(saturate(d.NdotH), _CelSpecularSoftness);
             half spec = 0.5 * d.NdotH + 0.5;
-            spec = pow(spec, max(c.smoothness * 80.0, 0.02)) * _CelSpecularSteps;
-            spec = sharpenLighting(frac(spec), _CelSpecularSoftness) + floor(spec);
-            spec = max(0.02, spec);
-            specularTerm = spec * UNITY_PI * rcp(_CelSpecularSteps) * specMask;
+            spec = pow(spec, max(c.smoothness * 80.0, 0.02));
+
+            half3 tint = SpecularPalette(spec, _SpecColor2nd.rgb, _SpecColor3rd.rgb);
+            spec = shapeCelHighlight(spec, _CelSpecularSteps, _CelSpecularSoftness);
+
+            celSpecularTerm = spec * UNITY_PI * specMask * tint;
         }
-        else if (_SpecularType == 5) // Cel Strand (Hair)
+        if (_SpecularType == 5) // Cel Strand (Hair)
         {
-            half3 strandBase = (_Anisotropy < 0) ? p.tangentToWorld[1] : p.tangentToWorld[2];
-            half3 strandTangent = lerp(p.normal, strandBase, abs(_Anisotropy));
+            half3 strand = _Anisotropy < 0.0h
+                ? p.anisotropicB
+                : p.anisotropicT;
 
-            half exponent = c.smoothness;
-            half spec1 = StrandSpecular(strandTangent, d.halfDir, exponent * 80.0, 1.0);
-            half spec2 = StrandSpecular(strandTangent, d.halfDir, exponent * 40.0, 0.5);
+            half ToH = dot(strand, d.halfDir);
+            half3 spec = CelStrandSpecular (d.NdotH, ToH, 
+                _Anisotropy, c.smoothness, 
+                _CelSpecularSteps, _CelSpecularSoftness,
+                _SpecColor2nd.rgb, _SpecColor3rd.rgb);
+            
+            spec *= lerp(1.0h, saturate(d.LdotH), abs(_Anisotropy));
 
-            spec1 = sharpenLighting(frac(spec1), _CelSpecularSoftness) + floor(spec1);
-            spec2 = sharpenLighting(frac(spec2), _CelSpecularSoftness) + floor(spec2);
-
-            specularTerm = spec1 + spec2;
+            celSpecularTerm = spec * UNITY_PI;
         }
 
-        return specularTerm * c.specColor * l.color * attenuation * _SpecularHighlights;
+        return celSpecularTerm * c.specColor * l.color * attenuation * _SpecularHighlights;
     #endif
 
     #if defined(_SPEC_GLINTY)
@@ -342,8 +383,8 @@ half3 SCSS_ShadeBase(const SCSS_Input c, const SCSS_ShadingParam p, CompatLight 
     // Only calculate contact shadows if we're not in shadow.
     if (l.shadowStrength > 0 && totalShadow > 0)
     {
-        half contactShadows = screenSpaceContactShadow(l.direction, p.position, p.normalizedViewportCoord,
-            _ContactShadowDistance, _ContactShadowSteps);
+        half contactShadows = screenSpaceContactShadow(l.direction, p.position,
+            _ContactShadowDistance, _ContactShadowSteps, _ContactShadowSoftness);
         contactShadows = 1.0 - contactShadows;
         contactShadows = lerp(1.0, contactShadows, l.shadowStrength);
         totalShadow *= contactShadows * contactShadows;
@@ -377,8 +418,11 @@ half3 SCSS_ShadeBase(const SCSS_Input c, const SCSS_ShadingParam p, CompatLight 
 	{
 		#if defined(_SUBSURFACE)
 		half3 sssContrib = 0;
-		#if defined(USING_DIRECTIONAL_LIGHT)
-		sssContrib += getSubsurfaceScatteringLight(l, p.normal, p.view, totalShadow, c.thickness);
+        #if defined(SCSS_IS_URP)
+        if (hasMainLight)
+            sssContrib += getSubsurfaceScatteringLight(l, p.normal, p.view, totalShadow, c.thickness);
+        #elif defined(USING_DIRECTIONAL_LIGHT)
+        sssContrib += getSubsurfaceScatteringLight(l, p.normal, p.view, totalShadow, c.thickness);
 		#endif
 		sssContrib += getSubsurfaceScatteringLight(iL, p.normal, p.view, 1.0, c.thickness);
 		finalColor += sssContrib * c.albedo;
@@ -389,19 +433,21 @@ half3 SCSS_ShadeBase(const SCSS_Input c, const SCSS_ShadingParam p, CompatLight 
         half roughness = PerceptualRoughnessToRoughness(c.perceptualRoughness);
         roughness = max(roughness, 0.002);
 
-        if ((int)_SpecularType == 3)
+        if ((int)_SpecularType == 3 || (int)_SpecularType == 7)
         {
             half3  anisoDir   = p.anisotropy >= 0.0 ? p.anisotropicB : p.anisotropicT;
             half3  anisoTan   = cross(anisoDir, p.view);
             half3  anisoNrm   = cross(anisoTan, anisoDir);
             half   bendFactor = abs(p.anisotropy) * saturate(5.0 * c.perceptualRoughness);
+            if ((int)_SpecularType == 7 && dot(anisoNrm, anisoNrm) < 1e-5)
+                bendFactor = 0.0;
             half3  bentNormal = normalize(lerp(p.normal, anisoNrm, bendFactor));
 
             reflDir = reflect(-p.view, bentNormal);
         }
         reflDir = getSpecularDominantDirection(p.normal, reflDir, roughness);
 
-		half3 indirectSpecular = CGetIndirectSpecular(reflDir, p.position, p.normalizedViewportCoord, c.perceptualRoughness, c.occlusion);
+		half3 indirectSpecular = CGetIndirectSpecular(reflDir, p.position, p.normalizedViewportCoord, c.perceptualRoughness, c.specOcclusion);
 		half3 directSpec   = getDirectSpecular(c, p, fD, fL, 1.0);
         half3 indirectSpec = getIndirectSpecular(c, p, d, indirectSpecular);
         finalColor += directSpec + indirectSpec;
@@ -438,8 +484,8 @@ half3 SCSS_ShadeLight(const SCSS_Input c, const SCSS_ShadingParam p, const Compa
     // Only calculate contact shadows if we're not in shadow.
     if (l.shadowStrength > 0 && l.attenuation * l.shadowAttenuation > 0)
     {
-        half contactShadows = screenSpaceContactShadow(l.direction, p.position, p.normalizedViewportCoord,
-            _ContactShadowDistance, _ContactShadowSteps);
+        half contactShadows = screenSpaceContactShadow(l.direction, p.position,
+            _ContactShadowDistance, _ContactShadowSteps, _ContactShadowSoftness);
         contactShadows = 1.0 - contactShadows;
         contactShadows = lerp(1.0, contactShadows, l.shadowStrength);
         shadowAtten *= contactShadows * contactShadows;
@@ -448,7 +494,7 @@ half3 SCSS_ShadeLight(const SCSS_Input c, const SCSS_ShadingParam p, const Compa
 
     half combinedAtten = l.attenuation * shadowAtten;
 
-    finalColor = calcDiffuseAdd(c.albedo, shadingData, combinedAtten, l.color, shadowAtten) * l.attenuation;
+    finalColor = calcDiffuseAdd(c.albedo, shadingData, combinedAtten, l.color, shadowAtten * remappedLight) * l.attenuation;
 
     half cutoff = saturate(simpleSharpen(l.attenuation, 0, 0.01 + FLT_EPS));
     finalColor *= cutoff;
@@ -536,15 +582,14 @@ half3 SCSS_ApplyLighting(SCSS_Input c, SCSS_ShadingParam p)
     UNITY_LOOP
     while(CGetNextLight(iter, p.position, /*shadowMask*/ 1.0, c.occlusion, addLight))
     {
+        #if defined(SCSS_IS_URP) && defined(_LIGHT_LAYERS)
+        if ((addLight.layerMask & GetMeshRenderingLayer()) == 0u) continue;
+        #endif
         if (getLightClampActive()) addLight.color = saturate(addLight.color);
 
         finalColor += SCSS_ShadeLight(c, p, addLight);
     }
 
-	#if (defined(LIGHTMAP_ON) || defined(DYNAMICLIGHTMAP_ON))
-		lightmap = DecodeLightmap(UNITY_SAMPLE_TEX2D(unity_Lightmap, p.lightmapUV));
-		finalColor *= lightmap;
-	#endif
 
 	// Apply the light scaling if the light clamp is active. When the light clamp is active,
 	// the final colour is divided by the main light intensity.

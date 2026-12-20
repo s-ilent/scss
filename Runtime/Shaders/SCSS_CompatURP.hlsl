@@ -204,6 +204,15 @@ CompatLight CGetMainLight(float3 positionWS, float2 screenUV, float4 shadowCoord
     l.shadowAttenuation = urpLight.shadowAttenuation;
     l.shadowStrength = _MainLightShadowParams.x;
     l.layerMask = urpLight.layerMask;
+    #if defined(_LIGHT_LAYERS)
+    if ((l.layerMask & GetMeshRenderingLayer()) == 0u)
+    {
+        l.color = 0;
+        l.attenuation = 0;
+        l.shadowAttenuation = 0;
+        l.shadowStrength = 0;
+    }
+    #endif
     return l;
 }
 
@@ -293,13 +302,6 @@ bool CGetNextLight(inout CompatLightIterator iter, float3 positionWS, float4 sha
 
         if (lightIndex >= 0)
         {
-            // Subtractive mixed lighting check for Clustered Forward
-            // (If a light is baked, its alpha channel holds > 0. Skip it so we don't light the object twice).
-            #if USE_CLUSTER_LIGHT_LOOP && defined(LIGHTMAP_ON) && defined(LIGHTMAP_SHADOW_MIXING)
-                if (_AdditionalLightsColor[lightIndex].a > 0.0h)
-                    continue; // Skip this iteration, find the next light immediately
-            #endif
-
             foundValidLight = true;
         }
     }

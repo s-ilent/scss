@@ -512,21 +512,20 @@ namespace SilentCelShading.Unity.Baking
 
             AssetDatabase.Refresh();
 
-            material.SetOverrideTag("OriginalShader", shader.name);
-            material.SetOverrideTag("BakedShaderFolder", material.name + "-" + smallguid);
-
-            foreach (string keyword in material.shaderKeywords)
-                material.DisableKeyword(keyword);
+            Shader newShader = Shader.Find(newShaderName);
+            if (newShader == null || ShaderUtil.ShaderHasError(newShader))
+            {
+                Debug.LogError(LogHeader + "Generated shader " + newShaderName + " could not be found or has errors");
+                return false;
+            }
 
             string renderType = material.GetTag("RenderType", false, "");
             int renderQueue = material.renderQueue;
+            material.SetOverrideTag("OriginalShader", shader.name);
+            material.SetOverrideTag("BakedShaderFolder", material.name + "-" + smallguid);
+            foreach (string keyword in material.shaderKeywords)
+                material.DisableKeyword(keyword);
 
-            Shader newShader = Shader.Find(newShaderName);
-            if (newShader == null)
-            {
-                Debug.LogError(LogHeader + "Generated shader " + newShaderName + " could not be found");
-                return false;
-            }
             material.shader = newShader;
             material.SetOverrideTag("RenderType", renderType);
             material.renderQueue = renderQueue;
@@ -907,18 +906,13 @@ namespace SilentCelShading.Unity.Baking
             material.SetOverrideTag("RenderType", renderType);
             material.renderQueue = renderQueue;
 
-            string shaderDirectory = material.GetTag("BakedShaderFolder", false, "");
-            if (shaderDirectory == "")
-            {
-                Debug.LogError(LogHeader + "Optimized shader folder could not be found, not deleting anything");
-                return false;
-            }
-            string materialFilePath = AssetDatabase.GetAssetPath(material);
-            string materialFolder = Path.GetDirectoryName(materialFilePath);
-            string newShaderDirectory = materialFolder + "/BakedShaders/" + shaderDirectory;
-
-            FileUtil.DeleteFileOrDirectory(newShaderDirectory + "/");
-            FileUtil.DeleteFileOrDirectory(newShaderDirectory + ".meta");
+            // Generated assets may be shared. Unlocking must not delete them.
+            material.SetOverrideTag("OriginalShader", "");
+            material.SetOverrideTag("BakedShaderFolder", "");
+            if (material.HasProperty("__Baked")) material.SetFloat("__Baked", 0);
+            Inspector.SynchronizeGeometryProperties(material);
+            Inspector.SynchronizeMaterial(material);
+            EditorUtility.SetDirty(material);
 
             return true;
         }

@@ -152,19 +152,20 @@ half SHEvalLinearL0L1_ZH3Hallucinate(half4 sh, half3 normal)
 {
     half4 radiance = sh * L0L1IrradianceToRadiance;
 
-    half3 zonalAxis = half3(radiance.w, radiance.y, radiance.z);
+    half3 zonalAxis = radiance.wyz;
     half l1Length = length(zonalAxis);
-    zonalAxis /= l1Length;
+    zonalAxis /= max(l1Length, MEDIUMP_FLT_MIN);
 
-    half ratio = l1Length / radiance.x;
-    half zonalL2Coeff = radiance.x * ratio * (0.08 + 0.6 * ratio); // Curve-fit.
+    half l1 = l1Length * step(MEDIUMP_FLT_MIN, radiance.x);
+    half ratio = l1 / max(radiance.x, MEDIUMP_FLT_MIN);
+    half zonalL2Coeff = l1 * (0.08h + 0.6h * ratio);
 
     half fZ = dot(zonalAxis, normal);
-    half zhNormal = sqrt(5.0f / (16.0f * UNITY_PI)) * (3.0f * fZ * fZ - 1.0f);
+    half zhNormal = sqrt(5.0h / (16.0h * UNITY_PI))
+                   * (3.0h * fZ * fZ - 1.0h);
 
-    half result = dot(sh, half4(1, half3(normal.y, normal.z, normal.x)));
-    result += 0.25f * zhNormal * zonalL2Coeff;
-    return result;
+    return dot(sh, half4(1, normal.yzx))
+         + 0.25h * zhNormal * zonalL2Coeff;
 }
 
 
@@ -332,9 +333,9 @@ half getGreyscaleSH_Simplified(half3 normal, half3 ambientLightDirection, SHdata
 
 bool getLightClampActive()
 {
-	#if !UNITY_HDR_ON && SCSS_CLAMP_IN_NON_HDR
-	return true;
-	#endif
+    #if !defined(SCSS_IS_URP) && !UNITY_HDR_ON && SCSS_CLAMP_IN_NON_HDR
+    return true;
+    #endif
 	#if SCSS_NO_CLAMPING
 	return false;
 	#endif
