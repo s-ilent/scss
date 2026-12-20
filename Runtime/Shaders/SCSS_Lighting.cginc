@@ -3,6 +3,7 @@
 #define SCSS_LIGHTING_INCLUDED
 
 #include "SCSS_Input.cginc"
+#define VRCLV_FORCE_FULL_FEATURES
 #include "SCSS_LightVolumes.cginc"
 
 //------------------------------------------------------------------------------
