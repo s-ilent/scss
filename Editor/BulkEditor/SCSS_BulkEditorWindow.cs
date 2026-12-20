@@ -308,7 +308,9 @@ namespace SilentCelShading.Unity.BulkEditor
         {
             return s.Type switch
             {
+                MaterialProperty.PropType.Int => s.IntValue.ToString(),
                 MaterialProperty.PropType.Float => s.FloatValue.ToString("F2"),
+                MaterialProperty.PropType.Range => s.FloatValue.ToString("F2"),
                 MaterialProperty.PropType.Color => "Color",
                 MaterialProperty.PropType.Texture => s.TextureValue?.name ?? "None",
                 _ => "Changed"

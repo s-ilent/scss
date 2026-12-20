@@ -19,6 +19,7 @@ namespace SilentCelShading.Unity.BulkEditor
         public string Name { get; }
         public MaterialProperty.PropType Type { get; }
         public float FloatValue { get; }
+        public int IntValue { get; }
         public Vector4 VectorValue { get; }
         public Color ColorValue { get; }
         public Texture TextureValue { get; }
@@ -32,6 +33,7 @@ namespace SilentCelShading.Unity.BulkEditor
 
             switch (Type)
             {
+                case MaterialProperty.PropType.Int: IntValue = prop.intValue; break;
                 case MaterialProperty.PropType.Color: ColorValue = prop.colorValue; break;
                 case MaterialProperty.PropType.Vector: VectorValue = prop.vectorValue; break;
                 case MaterialProperty.PropType.Float:
@@ -50,6 +52,7 @@ namespace SilentCelShading.Unity.BulkEditor
             if (other == null || Type != other.Type) return false;
             switch (Type)
             {
+                case MaterialProperty.PropType.Int: return IntValue == other.IntValue;
                 case MaterialProperty.PropType.Color: return ColorValue == other.ColorValue;
                 case MaterialProperty.PropType.Vector: return VectorValue == other.VectorValue;
                 case MaterialProperty.PropType.Float:
@@ -65,6 +68,7 @@ namespace SilentCelShading.Unity.BulkEditor
 
             switch (Type)
             {
+                case MaterialProperty.PropType.Int: material.SetInteger(Name, IntValue); break;
                 case MaterialProperty.PropType.Color: material.SetColor(Name, ColorValue); break;
                 case MaterialProperty.PropType.Vector: material.SetVector(Name, VectorValue); break;
                 case MaterialProperty.PropType.Float:

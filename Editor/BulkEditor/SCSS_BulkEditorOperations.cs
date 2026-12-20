@@ -26,16 +26,27 @@ namespace SilentCelShading.Unity.BulkEditor
         public MaterialBackup(Material targetMaterial)
         {
             TargetMaterial = targetMaterial;
-            BackupMaterial = new Material(targetMaterial) { hideFlags = HideFlags.HideAndDontSave };
+            BackupMaterial = new Material(targetMaterial);
+            EditorUtility.CopySerialized(targetMaterial, BackupMaterial);
+            BackupMaterial.hideFlags = HideFlags.HideAndDontSave;
         }
 
         public void Restore()
         {
             if (TargetMaterial != null && BackupMaterial != null)
             {
-                TargetMaterial.CopyPropertiesFromMaterial(BackupMaterial);
-                TargetMaterial.shaderKeywords = BackupMaterial.shaderKeywords;
+                // Restore serialized material state, including shader, tags and saved properties.
+                var name = TargetMaterial.name;
+                var flags = TargetMaterial.hideFlags;
+                EditorUtility.CopySerialized(BackupMaterial, TargetMaterial);
+                TargetMaterial.name = name;
+                TargetMaterial.hideFlags = flags;
+                EditorUtility.SetDirty(TargetMaterial);
             }
+        }
+        public void Dispose()
+        {
+            if (BackupMaterial != null) UnityEngine.Object.DestroyImmediate(BackupMaterial);
         }
     }
 
@@ -44,19 +55,21 @@ namespace SilentCelShading.Unity.BulkEditor
         public Renderer Renderer { get; }
         public int SlotIndex { get; }
         public Material OriginalMaterial { get; }
+        public Material AppliedMaterial { get; }
 
-        public RendererSlotRestore(Renderer renderer, int slotIndex, Material originalMaterial)
+        public RendererSlotRestore(Renderer renderer, int slotIndex, Material originalMaterial, Material appliedMaterial)
         {
             Renderer = renderer;
             SlotIndex = slotIndex;
             OriginalMaterial = originalMaterial;
+            AppliedMaterial = appliedMaterial;
         }
 
         public void Restore()
         {
             if (Renderer == null) return;
             var mats = Renderer.sharedMaterials;
-            if (SlotIndex >= 0 && SlotIndex < mats.Length)
+            if (SlotIndex >= 0 && SlotIndex < mats.Length && mats[SlotIndex] == AppliedMaterial)
             {
                 mats[SlotIndex] = OriginalMaterial;
                 Renderer.sharedMaterials = mats;
@@ -69,6 +82,61 @@ namespace SilentCelShading.Unity.BulkEditor
     {
         private static Stack<SCSSBulkOperationHistory> historyStack = new Stack<SCSSBulkOperationHistory>();
 
+        static SCSS_BulkEditorOperations()
+        {
+            AssemblyReloadEvents.beforeAssemblyReload += ClearHistory;
+            EditorApplication.quitting += ClearHistory;
+        }
+
+        public static void ClearHistory()
+        {
+            while (historyStack.Count > 0)
+                foreach (var backup in historyStack.Pop().Backups) backup.Dispose();
+        }
+
+        private static void ApplySnapshots(Material material, List<SCSSPropertySnapshot> snapshots)
+        {
+            var mode = snapshots.Find(x => x.Name == "_Mode");
+            var custom = snapshots.Find(x => x.Name == "_CustomMode");
+            var outline = snapshots.Find(x => x.Name == "_OutlineMode");
+            var fur = snapshots.Find(x => x.Name == "_FurMode");
+
+            // Geometry selection is explicit, never a side effect of validation.
+            if (outline != null && fur != null && outline.FloatValue != 0 && fur.FloatValue != 0)
+            {
+                if (material.shader.name.EndsWith(" (Outline)")) fur = null;
+                else outline = null;
+            }
+            if (outline != null && outline.FloatValue == 0)
+                Inspector.SetupMaterialWithOutlineMode(material, InspectorCommon.OutlineMode.None);
+            if (fur != null && fur.FloatValue == 0)
+                Inspector.SetupMaterialWithFurMode(material, Inspector.FurMode.None);
+            if (outline != null && outline.FloatValue != 0)
+                Inspector.SetupMaterialWithOutlineMode(material, (InspectorCommon.OutlineMode)outline.FloatValue);
+            if (fur != null && fur.FloatValue != 0)
+                Inspector.SetupMaterialWithFurMode(material, (Inspector.FurMode)fur.FloatValue);
+
+            if (mode != null || custom != null)
+            {
+                mode?.ApplyTo(material);
+                custom?.ApplyTo(material);
+                SCSSShaderGUI.ApplyRenderingPreset(material);
+            }
+            foreach (var snapshot in snapshots)
+            {
+                if (snapshot.Name == "_OutlineMode" || snapshot.Name == "_FurMode" || snapshot.Name == "__Baked") continue;
+                snapshot.ApplyTo(material);
+            }
+
+            bool stencilChanged = snapshots.Exists(x => x.Name == "_Stencil" || x.Name == "_StencilComp" ||
+                x.Name == "_StencilOp" || x.Name == "_StencilFail" || x.Name == "_StencilZFail");
+            if (stencilChanged) SCSSShaderGUI.ValidateStencil(material);
+            if (mode != null || custom != null || stencilChanged || snapshots.Exists(x => x.Name == "_RenderQueueOverride"))
+                SCSSShaderGUI.UpdateRenderQueue(material);
+            Inspector.SynchronizeMaterial(material);
+            EditorUtility.SetDirty(material);
+        }
+
         public static bool CanRevert => historyStack.Count > 0;
 
         public static void ApplyDirect(List<SCSSMaterialEntry> selectedEntries, List<SCSSPropertySnapshot> snapshots)
@@ -80,8 +148,10 @@ namespace SilentCelShading.Unity.BulkEditor
             // Gather unique materials
             var targetMaterials = new HashSet<Material>();
             foreach (var entry in selectedEntries)
-                if (entry.IsSelected && entry.Material != null)
+                if (entry.IsSelected && entry.Material != null && !Inspector.IsBaked(entry.Material))
                     targetMaterials.Add(entry.Material);
+
+            if (targetMaterials.Count == 0) return;
 
             // Record Undo and Backup
             Undo.RecordObjects(new List<Material>(targetMaterials).ToArray(), "SCSS Bulk Apply");
@@ -90,12 +160,7 @@ namespace SilentCelShading.Unity.BulkEditor
                 history.Backups.Add(new MaterialBackup(mat));
 
                 // Apply Snapshots
-                foreach (var snapshot in snapshots)
-                {
-                    snapshot.ApplyTo(mat);
-                }
-                Inspector.ValidateMaterial(mat);
-                EditorUtility.SetDirty(mat);
+                ApplySnapshots(mat, snapshots);
             }
 
             historyStack.Push(history);
@@ -111,17 +176,14 @@ namespace SilentCelShading.Unity.BulkEditor
 
             foreach (var entry in selectedEntries)
             {
-                if (!entry.IsSelected || entry.Material == null) continue;
+                if (!entry.IsSelected || entry.Material == null || Inspector.IsBaked(entry.Material)) continue;
 
                 // Create duplicated material
                 string uniquePath = AssetDatabase.GenerateUniqueAssetPath($"Assets/SCSS Edited Materials/{entry.Material.name}_Edited.mat");
                 Material duplicatedMat = new Material(entry.Material) { name = Path.GetFileNameWithoutExtension(uniquePath) };
 
                 // Apply properties to the clone
-                foreach (var snapshot in snapshots)
-                {
-                    snapshot.ApplyTo(duplicatedMat);
-                }
+                ApplySnapshots(duplicatedMat, snapshots);
 
                 AssetDatabase.CreateAsset(duplicatedMat, uniquePath);
                 history.CreatedAssetPaths.Add(uniquePath);
@@ -131,10 +193,12 @@ namespace SilentCelShading.Unity.BulkEditor
                 {
                     if (usage.Renderer == null) continue;
 
-                    history.Restores.Add(new RendererSlotRestore(usage.Renderer, usage.SlotIndex, entry.Material));
+                    var mats = usage.Renderer.sharedMaterials;
+                    if (usage.SlotIndex < 0 || usage.SlotIndex >= mats.Length || mats[usage.SlotIndex] != entry.Material) continue;
+
+                    history.Restores.Add(new RendererSlotRestore(usage.Renderer, usage.SlotIndex, entry.Material, duplicatedMat));
                     Undo.RecordObject(usage.Renderer, "SCSS Duplicate & Apply");
 
-                    var mats = usage.Renderer.sharedMaterials;
                     mats[usage.SlotIndex] = duplicatedMat;
                     usage.Renderer.sharedMaterials = mats;
 
@@ -142,6 +206,7 @@ namespace SilentCelShading.Unity.BulkEditor
                 }
             }
 
+            if (history.CreatedAssetPaths.Count == 0) return;
             historyStack.Push(history);
             AssetDatabase.SaveAssets();
         }
@@ -158,7 +223,11 @@ namespace SilentCelShading.Unity.BulkEditor
                 foreach (var backup in history.Backups) mats.Add(backup.TargetMaterial);
 
                 Undo.RecordObjects(mats.ToArray(), "SCSS Revert Bulk Apply");
-                foreach (var backup in history.Backups) backup.Restore();
+                foreach (var backup in history.Backups)
+                {
+                    backup.Restore();
+                    backup.Dispose();
+                }
             }
             else if (history.Type == ApplyOperationType.DuplicateApply)
             {
@@ -168,11 +237,7 @@ namespace SilentCelShading.Unity.BulkEditor
                 Undo.RecordObjects(new List<Renderer>(renderers).ToArray(), "SCSS Revert Duplicate");
                 foreach (var restore in history.Restores) restore.Restore();
 
-                // Delete generated assets
-                foreach (var path in history.CreatedAssetPaths)
-                {
-                    AssetDatabase.DeleteAsset(path);
-                }
+                // Keep generated materials: they may have been assigned elsewhere.
             }
 
             AssetDatabase.SaveAssets();

@@ -35,7 +35,7 @@ namespace SilentCelShading.Unity.BulkEditor
                     for (int i = 0; i < sharedMaterials.Length; i++)
                     {
                         var material = sharedMaterials[i];
-                        if (!IsValidSCSSMaterial(material)) continue;
+                        if (!IsValidSCSSMaterial(material) || Inspector.IsBaked(material)) continue;
 
                         string path = BuildRendererPath(root.transform, renderer.transform);
                         usages.Add(new SCSSMaterialUsage(material, renderer, i, path));

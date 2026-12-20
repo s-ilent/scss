@@ -21,7 +21,7 @@ namespace SilentCelShading.Unity.BulkEditor
 
         public SCSS_BulkEditorHost(Material sourceMaterial)
         {
-            if (sourceMaterial == null) return;
+            if (sourceMaterial == null || Inspector.IsBaked(sourceMaterial)) return;
 
             WorkingMaterial = new Material(sourceMaterial) { hideFlags = HideFlags.HideAndDontSave, name = "Bulk Edit Working" };
             BaselineMaterial = new Material(sourceMaterial) { hideFlags = HideFlags.HideAndDontSave, name = "Bulk Edit Baseline" };
@@ -61,6 +61,7 @@ namespace SilentCelShading.Unity.BulkEditor
             baselineSnapshots.Clear();
             foreach (var prop in props)
             {
+                if (prop.name == "__Baked") continue;
                 baselineSnapshots[prop.name] = new SCSSPropertySnapshot(prop);
             }
         }
@@ -72,6 +73,7 @@ namespace SilentCelShading.Unity.BulkEditor
 
             foreach (var prop in currentProps)
             {
+                if (prop.name == "__Baked") continue;
                 if (baselineSnapshots.TryGetValue(prop.name, out var baseline))
                 {
                     var current = new SCSSPropertySnapshot(prop);
@@ -91,6 +93,7 @@ namespace SilentCelShading.Unity.BulkEditor
 
             foreach (var prop in props)
             {
+                if (prop.name == "__Baked") continue;
                 if (includedProperties.Contains(prop.name))
                 {
                     snapshots.Add(new SCSSPropertySnapshot(prop));
@@ -103,6 +106,7 @@ namespace SilentCelShading.Unity.BulkEditor
         {
             foreach (var prop in currentProps)
             {
+                if (prop.name == "__Baked") continue;
                 var currentSnapshot = new SCSSPropertySnapshot(prop);
                 if (baselineSnapshots.TryGetValue(prop.name, out var baseline))
                 {
@@ -119,6 +123,7 @@ namespace SilentCelShading.Unity.BulkEditor
 
         public void SetPropertyIncluded(string name, bool include)
         {
+            if (name == "__Baked") return;
             if (include) includedProperties.Add(name);
             else includedProperties.Remove(name);
         }
