@@ -683,107 +683,77 @@ float screenEdgeFade(float2 uv) {
 }
 
 struct ScreenSpaceRay {
+    float3 ssRayStart;
+    float3 ssRayEnd;
+    float3 ssViewRayEnd;
     float3 uvRayStart;
     float3 uvRay;
-    float2 invW;
-    float lengthFraction;
-    float viewportFraction;
 };
 
-bool initScreenSpaceRay(out ScreenSpaceRay ray, float3 wsRayStart, float3 wsRayDirection, float wsRayLength) {
-    ray = (ScreenSpaceRay)0;
-    float4 csRayStart = mul(UNITY_MATRIX_VP, float4(wsRayStart, 1.0));
-    float4 csRay = mul(UNITY_MATRIX_VP, float4(wsRayDirection * wsRayLength, 0.0));
-    float4 csRayEnd = csRayStart + csRay;
+void initScreenSpaceRay(out ScreenSpaceRay ray, float3 wsRayStart, float3 wsRayDirection, float wsRayLength) {
+    float4x4 worldToClip = UNITY_MATRIX_VP;
+    float4x4 viewToClip = UNITY_MATRIX_P;
 
-    // Clip the world-space ray before performing the perspective divide.
-    float nearStart = clipNearPlaneDistance(csRayStart);
-    float nearEnd = clipNearPlaneDistance(csRayEnd);
-    if (csRayStart.w <= 1e-5 || nearStart <= 0.0) return false;
+    // ray end in world space
+    float3 wsRayEnd = wsRayStart + wsRayDirection * wsRayLength;
 
-    ray.lengthFraction = 1.0;
-    if (nearEnd < 0.0)
-        ray.lengthFraction = nearStart / (nearStart - nearEnd);
-    if (csRayEnd.w <= 1e-5)
-        ray.lengthFraction = min(ray.lengthFraction, (csRayStart.w - 1e-5) / -csRay.w);
-    csRayEnd = csRayStart + csRay * ray.lengthFraction;
-    if (csRayEnd.w <= 0.0) return false;
+    // ray start/end in clip space (z is inverted: [1,0])
+    float4 csRayStart = mul(worldToClip, float4(wsRayStart, 1.0));
+    float4 csRayEnd = mul(worldToClip, float4(wsRayEnd, 1.0));
+    float4 csViewRayEnd = csRayStart + mul(viewToClip, float4(0.0, 0.0, wsRayLength, 0.0));
 
-    // Convert to texture coordinates, keeping reciprocal W for ray distances.
-    ray.invW = float2(rcp(csRayStart.w), rcp(csRayEnd.w));
-    ray.uvRayStart = csRayStart.xyz * ray.invW.x;
-    float3 uvRayEnd = csRayEnd.xyz * ray.invW.y;
-    ray.uvRayStart.xy = uvToRenderTargetUV(ray.uvRayStart.xy * 0.5 + 0.5);
-    uvRayEnd.xy = uvToRenderTargetUV(uvRayEnd.xy * 0.5 + 0.5);
-    if (any(ray.uvRayStart.xy <= 0.0) || any(ray.uvRayStart.xy >= 1.0)) return false;
+    // ray start/end in screen space (z is inverted: [1,0])
+    ray.ssRayStart = csRayStart.xyz * (1.0 / csRayStart.w);
+    ray.ssRayEnd = csRayEnd.xyz * (1.0 / csRayEnd.w);
+    ray.ssViewRayEnd = csViewRayEnd.xyz * (1.0 / csViewRayEnd.w);
 
+    // convert all to uv (texture) space (z is inverted: [1,0])
+    float3 uvRayEnd = float3(ray.ssRayEnd.xy * 0.5 + 0.5, ray.ssRayEnd.z);
+    ray.uvRayStart = float3(ray.ssRayStart.xy * 0.5 + 0.5, ray.ssRayStart.z);
     ray.uvRay = uvRayEnd - ray.uvRayStart;
-    ray.viewportFraction = clipScreenRayToViewport(ray.uvRayStart.xy, ray.uvRay.xy);
-    return true;
-}
-
-// Evaluate the two confidence ramps with a single division in device depth.
-float contactShadowConfidence(float dz, float denominator, float thickness, float bias, float radius) {
-    float lower = max(0.5 * bias, bias - radius);
-    float rise = 2.0 * bias - lower;
-    float fall = 0.25 * thickness + radius;
-    float nearRamp = (dz - lower * denominator) * fall;
-    float farRamp = ((thickness + radius) * denominator - dz) * rise;
-    return saturate(min(nearRamp, farRamp) / (denominator * rise * fall));
 }
 
 float screenSpaceContactShadow(float3 lightDirection, float3 shadingPosition,
-    float maxDistance, uint maxSteps, float softness) {
-    if (maxDistance <= 0.0 || maxSteps == 0) return 0.0;
+    float2 screenPosition, float kDistanceMax = 0.1, uint kStepCount = 8) {
+    if (kDistanceMax <= 0.0 || kStepCount == 0) return 0.0;
     ScreenSpaceRay rayData;
-    if (!initScreenSpaceRay(rayData, shadingPosition, lightDirection, maxDistance)) return 0.0;
+    initScreenSpaceRay(rayData, shadingPosition, lightDirection, kDistanceMax);
 
-    // Short screen-space rays need fewer depth samples.
-    float2 pixelRay = abs(rayData.uvRay.xy) * _ScreenParams.xy * rayData.viewportFraction;
-    float pixelSpan = max(pixelRay.x, pixelRay.y);
-    uint steps = (uint)min(float(maxSteps), max(1.0, ceil(pixelSpan)));
-    float dt = rcp(float(steps));
+    // step size
+    float dt = 1.0 / float(kStepCount);
 
-    // Dither undersampled rays to break up regular sampling artifacts.
-    float noise = interleaved_gradient(floor(rayData.uvRayStart.xy * _ScreenParams.xy));
-    float phase = 0.5 + (noise - 0.5) * 0.5 * saturate(pixelSpan * dt - 1.0);
+    // tolerance
+    float tolerance = abs(rayData.ssViewRayEnd.z - rayData.ssRayStart.z) * dt;
 
-    // Remap to 0-16 degree span.
-    float thickness = clamp(maxDistance * 0.18, 0.002, 0.015);
-    float bias = max(0.0005, thickness * 0.05);
-    float penumbraScale = 0.0;
-    if (softness > 0.0) {
-        float lightZ = mul((float3x3)UNITY_MATRIX_V, lightDirection).z;
-        penumbraScale = maxDistance * (0.2867454 * saturate(softness)) * sqrt(saturate(1.0 - lightZ * lightZ));
-    }
-    float maxGap = thickness + min(penumbraScale, 0.5 * thickness);
-    bool ortho = unity_OrthoParams.w > 0.5;
-    float depthScale = getDepthProjectionScale(UNITY_MATRIX_P, ortho);
+    // dither the ray with noise
+    float dither = interleaved_gradient(screenPosition * _ScreenParams) - 0.5;
 
-    // Cast the ray towards the light, with more samples near the receiver.
+    // normalized position on the ray (0 to 1)
+    float t = dt * dither + dt;
+
+    // cast a ray in the direction of the light
     float occlusion = 0.0;
-    [loop]
-    for (uint i = 0; i < steps; ++i) {
-        float u = (float(i) + phase) * dt;
-        float t = rayData.viewportFraction * u * (0.45 + 0.55 * u);
-        float3 uvRayPosition = rayData.uvRayStart + rayData.uvRay * t;
+    float softOcclusion = 0.0;
+	float firstHit = kStepCount;
+
+    float3 ray;
+    for (uint i = 0 ; i < kStepCount ; ++i, t += dt) {
+        ray = rayData.uvRayStart + rayData.uvRay * t;
         float dz;
-        if (!sampleScreenSpaceDepthGap(uvRayPosition, dz)) break;
-        if (dz <= 0.0) continue;
+        if (!sampleScreenSpaceDepthGap(float3(uvToRenderTargetUV(ray.xy), ray.z), dz)) break;
 
-        // Reject depths outside the shadow thickness and maximum penumbra.
-        float invW = lerp(rayData.invW.x, rayData.invW.y, t);
-        float denominator = viewDepthGapDenominator(dz, invW, depthScale, ortho);
-        if (dz > maxGap * denominator || denominator <= 0.0) continue;
-
-        // Use world-space distance for the penumbra and shadow falloff.
-        float distanceFraction = rayData.lengthFraction * t * rayData.invW.y / invW;
-        float radius = min(penumbraScale * distanceFraction, 0.5 * thickness);
-        float confidence = contactShadowConfidence(dz, denominator, thickness, bias, radius);
-        float fade = saturate(2.0 * (1.0 - distanceFraction));
-        occlusion = max(occlusion, confidence * fade * screenEdgeFade(uvRayPosition.xy));
-        if (occlusion >= fade) break;
+        if (abs(tolerance - dz) < tolerance) {
+			firstHit = min(firstHit, float(i));
+			softOcclusion += saturate(kDistanceMax - dz);
+        }
     }
+
+	// soft occlusion, includes distance falloff
+	occlusion = saturate(4 * softOcclusion * (1.0 - (firstHit / kStepCount)));
+
+    // we fade out the contribution of contact shadows towards the edge of the screen
+    // because we don't have depth data there
+    occlusion *= screenEdgeFade(ray.xy);
     return occlusion;
 }
 
@@ -1039,14 +1009,12 @@ half shapeCelHighlight(half spec, half steps, half softness)
 {
     spec *= steps;
 
-    float width = min(0.5, max(fwidth(spec), 1e-4));
-    width = lerp(width, 0.5, softness);
+    half width = min(0.5h, max(fwidth(spec), 1e-4h));
+    width = lerp(width, 0.5h, softness);
 
-    return (floor(spec) + smoothstep(
-        0.5 - width,
-        0.5 + width,
-        frac(spec)
-    )) / steps;
+    half t = saturate((frac(spec) - 0.5h) / (2.0h * width) + 0.5h);
+
+    return (floor(spec) + t * t * (3.0h - 2.0h * t)) / steps;
 }
 
 half3 CelStrandSpecular (half NoH, half ToH, half anisotropy, half smoothness, half steps, half softness, half3 color2, half3 color3)

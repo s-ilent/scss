@@ -247,7 +247,6 @@ Shader "Silent's Cel Shading/Crosstone"
 		//[Space]
 		[Toggle(_CONTACTSHADOWS)]_UseContactShadows ("Use Contact Shadows", Float) = 0
 		_ContactShadowDistance("Max Distance", Range(0.01, 0.2)) = 0.1
-		_ContactShadowSoftness("Shadow Softness", Range(0, 1)) = 1
 		[IntRange]_ContactShadowSteps("Steps", Range(2, 32)) = 8
 		//[Space]
 		[ToggleUI]_UseAnimation ("Use Animation", Float) = 0.0

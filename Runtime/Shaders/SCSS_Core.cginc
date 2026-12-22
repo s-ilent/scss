@@ -383,8 +383,8 @@ half3 SCSS_ShadeBase(const SCSS_Input c, const SCSS_ShadingParam p, CompatLight 
     // Only calculate contact shadows if we're not in shadow.
     if (l.shadowStrength > 0 && totalShadow > 0)
     {
-        half contactShadows = screenSpaceContactShadow(l.direction, p.position,
-            _ContactShadowDistance, _ContactShadowSteps, _ContactShadowSoftness);
+        half contactShadows = screenSpaceContactShadow(l.direction, p.position, p.normalizedViewportCoord,
+            _ContactShadowDistance, _ContactShadowSteps);
         contactShadows = 1.0 - contactShadows;
         contactShadows = lerp(1.0, contactShadows, l.shadowStrength);
         totalShadow *= contactShadows * contactShadows;
@@ -484,8 +484,8 @@ half3 SCSS_ShadeLight(const SCSS_Input c, const SCSS_ShadingParam p, const Compa
     // Only calculate contact shadows if we're not in shadow.
     if (l.shadowStrength > 0 && l.attenuation * l.shadowAttenuation > 0)
     {
-        half contactShadows = screenSpaceContactShadow(l.direction, p.position,
-            _ContactShadowDistance, _ContactShadowSteps, _ContactShadowSoftness);
+        half contactShadows = screenSpaceContactShadow(l.direction, p.position, p.normalizedViewportCoord,
+            _ContactShadowDistance, _ContactShadowSteps);
         contactShadows = 1.0 - contactShadows;
         contactShadows = lerp(1.0, contactShadows, l.shadowStrength);
         shadowAtten *= contactShadows * contactShadows;

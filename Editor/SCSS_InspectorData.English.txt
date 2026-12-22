@@ -131,9 +131,6 @@ _Columns.tooltip = Sets the number of frames present in a horizontal row.
 _ContactShadowDistance = Shadow Spread
 _ContactShadowDistance.tooltip = The maximum size contact shadows are allowed to reach. The lower this is, the cleaner and more defined contact shadows will be. Higher values will have a performance impact.
 
-_ContactShadowSoftness = Shadow Softness
-_ContactShadowSoftness.tooltip = Sets the softness of contact shadow edges. At 0, shadows are sharp. Higher values soften the edges more, especially farther from the object casting the shadow.
-
 _ContactShadowSteps = Shadow Steps
 _ContactShadowSteps.tooltip = Sets the quality of contact shadows. At higher number of steps, more calculations will be performed, leading to more accurate shadows. However, this comes with a performance cost.
 

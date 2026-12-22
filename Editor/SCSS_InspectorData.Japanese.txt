@@ -131,9 +131,6 @@ _Columns.tooltip = 1つの横列に存在するフレームの数を設定しま
 _ContactShadowDistance = 影の広がり
 _ContactShadowDistance.tooltip = 接触影が到達できる最大サイズを設定します。この値が低いほど、接触影はより鮮明で定義されます。高い値はパフォーマンスに影響を与えます。
 
-_ContactShadowSoftness = 影の柔らかさ
-_ContactShadowSoftness.tooltip = 接触影の輪郭の柔らかさを設定します。0 では輪郭がくっきりします。値を上げると輪郭が柔らかくなり、影を落とす物体から離れるほど効果が強くなります。
-
 _ContactShadowSteps = 影のステップ
 _ContactShadowSteps.tooltip = 接触影の品質を設定します。ステップ数が多いほど、より多くの計算が行われ、影がより正確になります。ただし、これにはパフォーマンスのコストが伴います。
 

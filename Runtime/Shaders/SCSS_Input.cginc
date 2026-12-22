@@ -447,7 +447,6 @@ half _ShadowCrushAnimated;
 #if defined(_CONTACTSHADOWS) || defined(SCSS_ENABLE_ALL_PROPS)
 half _ContactShadowDistance;
 uint _ContactShadowSteps;
-float _ContactShadowSoftness;
 #endif
 
 // --- Detail maps ---

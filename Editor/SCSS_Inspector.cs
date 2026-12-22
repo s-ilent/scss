@@ -996,7 +996,7 @@ namespace SilentCelShading.Unity
             {
                 if (ph.PropertyEnabled("_UseContactShadows"))
                 {
-                    ph.ShaderProperties("_ContactShadowDistance", "_ContactShadowSoftness", "_ContactShadowSteps");
+                    ph.ShaderProperties("_ContactShadowDistance", "_ContactShadowSteps");
                 }
             }
         }
